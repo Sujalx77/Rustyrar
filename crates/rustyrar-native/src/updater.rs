@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -58,21 +59,21 @@ pub fn check_for_update() -> Result<UpdateInfo, String> {
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("failed to launch update check: {e}"))?;
+        .map_err(|e| trf("failed to launch update check: {0}", &[&e]))?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("update check failed: {}", stderr.trim()));
+        return Err(trf("update check failed: {0}", &[&stderr.trim()]));
     }
 
     let raw = String::from_utf8_lossy(&out.stdout);
     let trimmed = raw.trim().trim_start_matches('\u{feff}');
     let json: serde_json::Value =
-        serde_json::from_str(trimmed).map_err(|e| format!("invalid release metadata: {e}"))?;
+        serde_json::from_str(trimmed).map_err(|e| trf("invalid release metadata: {0}", &[&e]))?;
 
     let tag = json["tag_name"]
         .as_str()
-        .ok_or_else(|| "release tag missing".to_owned())?;
+        .ok_or_else(|| tr("release tag missing").to_owned())?;
     let latest_version = tag.trim_start_matches('v').trim_start_matches('V').to_owned();
     let release_url = json["html_url"]
         .as_str()
@@ -134,13 +135,13 @@ pub fn download_and_launch_installer(
     installer_name: &str,
 ) -> Result<(), String> {
     if !installer_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
-        return Err("refusing to download update from untrusted URL".to_owned());
+        return Err(tr("refusing to download update from untrusted URL").to_owned());
     }
     let safe_name = PathBuf::from(installer_name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| n.to_lowercase().ends_with(".exe"))
-        .ok_or_else(|| "invalid installer filename".to_owned())?;
+        .ok_or_else(|| tr("invalid installer filename").to_owned())?;
 
     let temp_path = std::env::temp_dir().join(&safe_name);
     let temp_str = temp_path.to_string_lossy().replace('\'', "''");
@@ -154,11 +155,11 @@ pub fn download_and_launch_installer(
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &dl_script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("failed to download update: {e}"))?;
+        .map_err(|e| trf("failed to download update: {0}", &[&e]))?;
 
     if !dl.status.success() || !temp_path.exists() {
         let stderr = String::from_utf8_lossy(&dl.stderr);
-        return Err(format!("update download failed: {}", stderr.trim()));
+        return Err(trf("update download failed: {0}", &[&stderr.trim()]));
     }
 
     let relaunch_exe = std::env::current_exe()
@@ -178,7 +179,7 @@ pub fn download_and_launch_installer(
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &helper])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("failed to start updater: {e}"))?;
+        .map_err(|e| trf("failed to start updater: {0}", &[&e]))?;
 
     Ok(())
 }

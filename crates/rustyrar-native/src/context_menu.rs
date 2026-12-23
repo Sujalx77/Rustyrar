@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,15 +56,15 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
     }
 
     let exe_path = std::env::current_exe()
-        .map_err(|e| format!("unable to resolve current executable: {e}"))?;
+        .map_err(|e| trf("unable to resolve current executable: {0}", &[&e]))?;
     let exe_str = exe_path.to_string_lossy().into_owned();
     let icon_val = format!("{exe_str},0");
 
     let (compress_file, _) = hkcu
         .create_subkey(r"Software\Classes\*\shell\RustyRAR.Compress")
-        .map_err(|e| format!("registry write error: {e}"))?;
+        .map_err(|e| trf("registry write error: {0}", &[&e]))?;
     compress_file
-        .set_value("", &"Compress with RustyRAR")
+        .set_value("", &tr("Compress with RustyRAR"))
         .map_err(|e| e.to_string())?;
     compress_file
         .set_value("Icon", &icon_val)
@@ -79,7 +80,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         .create_subkey(r"Software\Classes\Directory\shell\RustyRAR.Compress")
         .map_err(|e| e.to_string())?;
     compress_dir
-        .set_value("", &"Compress with RustyRAR")
+        .set_value("", &tr("Compress with RustyRAR"))
         .map_err(|e| e.to_string())?;
     compress_dir
         .set_value("Icon", &icon_val)
@@ -112,7 +113,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         .create_subkey(r"Software\Classes\Applications\rustyrar-desktop.exe\shell\RustyRAR.ExtractHere")
         .map_err(|e| e.to_string())?;
     app_here
-        .set_value("", &"Extract Here (RustyRAR)")
+        .set_value("", &tr("Extract Here (RustyRAR)"))
         .map_err(|e| e.to_string())?;
     app_here
         .set_value("Icon", &icon_val)
@@ -127,7 +128,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
         .create_subkey(r"Software\Classes\Applications\rustyrar-desktop.exe\shell\RustyRAR.ExtractFolder")
         .map_err(|e| e.to_string())?;
     app_folder
-        .set_value("", &"Extract to Folder (RustyRAR)")
+        .set_value("", &tr("Extract to Folder (RustyRAR)"))
         .map_err(|e| e.to_string())?;
     app_folder
         .set_value("Icon", &icon_val)
@@ -150,7 +151,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
             format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\RustyRAR.Open");
         let (k_open, _) = hkcu.create_subkey(&base_open).map_err(|e| e.to_string())?;
         k_open
-            .set_value("", &"Open with RustyRAR")
+            .set_value("", &tr("Open with RustyRAR"))
             .map_err(|e| e.to_string())?;
         k_open
             .set_value("Icon", &icon_val)
@@ -166,7 +167,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
             format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\RustyRAR.ExtractHere");
         let (k_here, _) = hkcu.create_subkey(&base_here).map_err(|e| e.to_string())?;
         k_here
-            .set_value("", &"Extract Here (RustyRAR)")
+            .set_value("", &tr("Extract Here (RustyRAR)"))
             .map_err(|e| e.to_string())?;
         k_here
             .set_value("Icon", &icon_val)
@@ -182,7 +183,7 @@ pub fn set_enabled(enable: bool) -> Result<ContextMenuStatus, String> {
             format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\RustyRAR.ExtractFolder");
         let (k_folder, _) = hkcu.create_subkey(&base_folder).map_err(|e| e.to_string())?;
         k_folder
-            .set_value("", &"Extract to Folder (RustyRAR)")
+            .set_value("", &tr("Extract to Folder (RustyRAR)"))
             .map_err(|e| e.to_string())?;
         k_folder
             .set_value("Icon", &icon_val)

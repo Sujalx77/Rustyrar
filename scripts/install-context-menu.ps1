@@ -1,6 +1,10 @@
-param(
+﻿param(
     [Parameter(Mandatory = $false)]
-    [string]$ExecutablePath = ""
+    [string]$ExecutablePath = "",
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet("en", "tr")]
+    [string]$Language = "en"
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +28,19 @@ if ([string]::IsNullOrWhiteSpace($ExecutablePath) -or -not (Test-Path -LiteralPa
     throw "RustyRAR executable not found. Build the project first or pass -ExecutablePath."
 }
 
+# This file is saved as UTF-8 with BOM so Windows PowerShell 5.1 reads these labels correctly.
+if ($Language -eq "tr") {
+    $labelCompress = "RustyRAR ile Sıkıştır"
+    $labelOpen = "RustyRAR ile Aç"
+    $labelHere = "Buraya Çıkart (RustyRAR)"
+    $labelFolder = "Klasöre Çıkart (RustyRAR)"
+} else {
+    $labelCompress = "Compress with RustyRAR"
+    $labelOpen = "Open with RustyRAR"
+    $labelHere = "Extract Here (RustyRAR)"
+    $labelFolder = "Extract to Folder (RustyRAR)"
+}
+
 $hkcu = [Microsoft.Win32.Registry]::CurrentUser
 $icon = "$ExecutablePath,0"
 
@@ -38,8 +55,8 @@ function Set-ShellCommand([string]$subKey, [string]$label, [string]$cmd) {
     $cmdKey.Dispose()
 }
 
-Set-ShellCommand "Software\Classes\*\shell\RustyRAR.Compress" "Compress with RustyRAR" "`"$ExecutablePath`" create `"%1.zip`" `"%1`""
-Set-ShellCommand "Software\Classes\Directory\shell\RustyRAR.Compress" "Compress with RustyRAR" "`"$ExecutablePath`" create `"%1.zip`" `"%1`""
+Set-ShellCommand "Software\Classes\*\shell\RustyRAR.Compress" $labelCompress "`"$ExecutablePath`" create `"%1.zip`" `"%1`""
+Set-ShellCommand "Software\Classes\Directory\shell\RustyRAR.Compress" $labelCompress "`"$ExecutablePath`" create `"%1.zip`" `"%1`""
 
 # Register in Windows native "Open with..." dialog for archive extensions
 $appKey = $hkcu.CreateSubKey("Software\Classes\Applications\rustyrar-desktop.exe", $true)
@@ -51,15 +68,15 @@ $appIcon.Dispose()
 $appCmd = $hkcu.CreateSubKey("Software\Classes\Applications\rustyrar-desktop.exe\shell\open\command", $true)
 $appCmd.SetValue("", "`"$ExecutablePath`" `"%1`"")
 $appCmd.Dispose()
-Set-ShellCommand "Software\Classes\Applications\rustyrar-desktop.exe\shell\RustyRAR.ExtractHere" "Extract Here (RustyRAR)" "`"$ExecutablePath`" extract --here `"%1`""
-Set-ShellCommand "Software\Classes\Applications\rustyrar-desktop.exe\shell\RustyRAR.ExtractFolder" "Extract to Folder (RustyRAR)" "`"$ExecutablePath`" extract --to-folder `"%1`""
+Set-ShellCommand "Software\Classes\Applications\rustyrar-desktop.exe\shell\RustyRAR.ExtractHere" $labelHere "`"$ExecutablePath`" extract --here `"%1`""
+Set-ShellCommand "Software\Classes\Applications\rustyrar-desktop.exe\shell\RustyRAR.ExtractFolder" $labelFolder "`"$ExecutablePath`" extract --to-folder `"%1`""
 $supKey = $hkcu.CreateSubKey("Software\Classes\Applications\rustyrar-desktop.exe\SupportedTypes", $true)
 
 foreach ($ext in @(".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".zst")) {
     $supKey.SetValue($ext, "")
-    Set-ShellCommand "Software\Classes\SystemFileAssociations\$ext\shell\RustyRAR.Open" "Open with RustyRAR" "`"$ExecutablePath`" `"%1`""
-    Set-ShellCommand "Software\Classes\SystemFileAssociations\$ext\shell\RustyRAR.ExtractHere" "Extract Here (RustyRAR)" "`"$ExecutablePath`" extract --here `"%1`""
-    Set-ShellCommand "Software\Classes\SystemFileAssociations\$ext\shell\RustyRAR.ExtractFolder" "Extract to Folder (RustyRAR)" "`"$ExecutablePath`" extract --to-folder `"%1`""
+    Set-ShellCommand "Software\Classes\SystemFileAssociations\$ext\shell\RustyRAR.Open" $labelOpen "`"$ExecutablePath`" `"%1`""
+    Set-ShellCommand "Software\Classes\SystemFileAssociations\$ext\shell\RustyRAR.ExtractHere" $labelHere "`"$ExecutablePath`" extract --here `"%1`""
+    Set-ShellCommand "Software\Classes\SystemFileAssociations\$ext\shell\RustyRAR.ExtractFolder" $labelFolder "`"$ExecutablePath`" extract --to-folder `"%1`""
 }
 $supKey.Dispose()
 
