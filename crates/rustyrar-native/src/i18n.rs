@@ -236,6 +236,7 @@ fn turkish(key: &str) -> Option<&'static str> {
         "Extract to Folder" => "Klasöre Çıkart",
         "Smart Extract (BandiZip-style)" => "Akıllı Çıkart (BandiZip tarzı)",
         "Extract To..." => "Farklı Konuma Çıkart...",
+        "Preview File" => "Dosyayı Önizle",
         "Test Archive" => "Arşivi Sına",
         "Tools" => "Araçlar",
         "Clear Current View" => "Görünümü Temizle",
@@ -253,6 +254,7 @@ fn turkish(key: &str) -> Option<&'static str> {
         "Extract To" => "Çıkart",
         "Smart" => "Akıllı",
         "Test" => "Sına",
+        "View" => "Göster",
         "Find" => "Bul",
         "Info" => "Bilgi",
         "Settings" => "Ayarlar",
@@ -282,6 +284,16 @@ fn turkish(key: &str) -> Option<&'static str> {
         }
         "Open Archive" => "Arşiv Aç",
         "Create Archive" => "Arşiv Oluştur",
+
+        // Preview window
+        "Preview: {0}" => "Önizleme: {0}",
+        "Loading preview..." => "Önizleme yükleniyor...",
+        "Preview failed." => "Önizleme başarısız oldu.",
+        "{0}  •  only the beginning is shown" => "{0}  •  yalnızca baş kısmı gösteriliyor",
+        "This file cannot be shown as text or an image. Its first bytes are listed below." => {
+            "Bu dosya metin veya resim olarak gösterilemiyor. İlk baytları aşağıdadır."
+        }
+        "This image format cannot be previewed." => "Bu resim biçimi önizlenemiyor.",
 
         // Progress and status bar
         "RustyRAR — Creating Archive" => "RustyRAR — Arşiv Oluşturuluyor",
@@ -406,7 +418,8 @@ fn turkish(key: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    const SOURCES: [&str; 5] = [
+    const SOURCES: [&str; 6] = [
+        include_str!("preview.rs"),
         include_str!("main.rs"),
         include_str!("dialogs.rs"),
         include_str!("context_menu.rs"),

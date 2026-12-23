@@ -4,6 +4,7 @@
 mod context_menu;
 mod dialogs;
 mod i18n;
+mod preview;
 #[cfg(windows)]
 mod updater;
 
@@ -166,6 +167,8 @@ struct RustyRarApp {
     listing: Option<ArchiveListing>,
     archive_password: String,
     filter: String,
+    selected: Option<String>,
+    preview: Option<preview::PreviewWindow>,
     last_error: Option<String>,
     toast: Option<String>,
 
@@ -218,6 +221,8 @@ impl RustyRarApp {
             listing: None,
             archive_password: String::new(),
             filter: String::new(),
+            selected: None,
+            preview: None,
             last_error: None,
             toast: None,
             show_create: false,
@@ -311,11 +316,36 @@ impl RustyRarApp {
                     ],
                 ));
                 self.listing = Some(listing);
+                self.selected = None;
+                self.preview = None;
                 self.last_error = None;
             }
             Err(e) => {
                 self.last_error = Some(core_error(&e));
             }
+        }
+    }
+
+    /// Whether the selected row is a file that can be previewed.
+    fn can_preview(&self) -> bool {
+        match (&self.listing, &self.selected) {
+            (Some(l), Some(sel)) => l.entries.iter().any(|e| !e.is_dir && e.path == *sel),
+            _ => false,
+        }
+    }
+
+    fn preview_selected(&mut self, ctx: &egui::Context) {
+        if !self.can_preview() {
+            return;
+        }
+        if let (Some(l), Some(entry)) = (&self.listing, &self.selected) {
+            let password = (!self.archive_password.is_empty()).then(|| self.archive_password.clone());
+            self.preview = Some(preview::PreviewWindow::open(
+                ctx,
+                l.archive_path.clone(),
+                entry.clone(),
+                password,
+            ));
         }
     }
 
@@ -703,6 +733,10 @@ impl RustyRarApp {
                             }
                         }
                         ui.separator();
+                        if ui.add_enabled(self.can_preview(), egui::Button::new(tr("Preview File"))).clicked() {
+                            ui.close_menu();
+                            self.preview_selected(ctx);
+                        }
                         if ui.add_enabled(has_listing && !busy, egui::Button::new(tr("Test Archive"))).clicked() {
                             ui.close_menu();
                             if let Some(l) = self.listing.clone() {
@@ -714,6 +748,8 @@ impl RustyRarApp {
                         if ui.button(tr("Clear Current View")).clicked() {
                             ui.close_menu();
                             self.listing = None;
+                            self.selected = None;
+                            self.preview = None;
                             self.filter.clear();
                         }
                     });
@@ -786,6 +822,9 @@ impl RustyRarApp {
                         }
                     }
                     ui.separator();
+                    if Self::toolbar_btn(ui, tr("View"), "👁", Color32::from_rgb(192, 132, 252), self.can_preview()) {
+                        self.preview_selected(ctx);
+                    }
                     if Self::toolbar_btn(ui, tr("Find"), "🔍", Color32::from_rgb(96, 165, 250), has_listing) {
                         // Focus stays on filter box in address bar
                         self.toast = Some(tr("Type in the Filter box on the right to search entries.").into());
@@ -945,7 +984,18 @@ impl RustyRarApp {
                             for e in entries.iter().take(3000) {
                                 let icon = if e.is_dir { "📁 " } else { "📄 " };
                                 let lock = if e.encrypted { " 🔒" } else { "" };
-                                ui.label(format!("{icon}{}{lock}", e.path));
+                                let is_selected = self.selected.as_deref() == Some(e.path.as_str());
+                                let mut name = RichText::new(format!("{icon}{}{lock}", e.path));
+                                if is_selected {
+                                    name = name.color(ui.visuals().strong_text_color());
+                                }
+                                let row = ui.selectable_label(is_selected, name);
+                                if row.clicked() {
+                                    self.selected = Some(e.path.clone());
+                                }
+                                if row.double_clicked() {
+                                    self.preview_selected(ctx);
+                                }
                                 ui.label(if e.is_dir {
                                     "".into()
                                 } else {
@@ -1009,6 +1059,12 @@ impl RustyRarApp {
                 });
             }
         });
+
+        if let Some(window) = &mut self.preview {
+            if !window.show(ctx) {
+                self.preview = None;
+            }
+        }
 
         // Create Archive modal
         if self.show_create {
