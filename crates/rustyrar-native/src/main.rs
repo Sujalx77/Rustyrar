@@ -181,6 +181,7 @@ struct RustyRarApp {
 
     // Settings modal
     show_settings: bool,
+    rar_exe_path: String,
     #[cfg(windows)]
     ctx_menu_enabled: bool,
     #[cfg(windows)]
@@ -214,6 +215,9 @@ impl RustyRarApp {
 
         #[cfg(windows)]
         let ctx_menu_enabled = context_menu::status().enabled;
+        let saved_rar = Self::load_rar_exe_path()
+            .or_else(|| Self::detect_rar_exe().map(|p| p.to_string_lossy().into_owned()))
+            .unwrap_or_default();
         let mut app = Self {
             theme: ThemeMode::Dark,
             mode: mode.clone(),
@@ -231,6 +235,7 @@ impl RustyRarApp {
             create_level: CompressionLevel::Normal,
             create_password: String::new(),
             show_settings: false,
+            rar_exe_path: saved_rar,
             #[cfg(windows)]
             ctx_menu_enabled,
             #[cfg(windows)]
@@ -413,6 +418,148 @@ impl RustyRarApp {
         });
     }
 
+    fn settings_file() -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            return std::env::var_os("LOCALAPPDATA")
+                .map(|b| PathBuf::from(b).join("RustyRAR").join("native_settings.json"));
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                return Some(PathBuf::from(xdg).join("rustyrar").join("native_settings.json"));
+            }
+            return std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".config").join("rustyrar").join("native_settings.json"));
+        }
+    }
+
+    fn load_rar_exe_path() -> Option<String> {
+        let p = Self::settings_file()?;
+        let txt = std::fs::read_to_string(p).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
+        v.get("rar_exe_path")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_owned())
+    }
+
+    fn save_rar_exe_path(path: &str) {
+        if let Some(p) = Self::settings_file() {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let v = serde_json::json!({ "rar_exe_path": path.trim() });
+            if let Ok(s) = serde_json::to_string_pretty(&v) {
+                let _ = std::fs::write(p, s);
+            }
+        }
+    }
+
+    fn detect_rar_exe() -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            for cand in [
+                r"C:\Program Files\WinRAR\Rar.exe",
+                r"C:\Program Files (x86)\WinRAR\Rar.exe",
+            ] {
+                let p = PathBuf::from(cand);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+            use std::os::windows::process::CommandExt;
+            if let Ok(out) = std::process::Command::new("where.exe")
+                .arg("rar.exe")
+                .creation_flags(0x0800_0000)
+                .output()
+            {
+                if out.status.success() {
+                    if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                        let p = PathBuf::from(line.trim());
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(out) = std::process::Command::new("which").arg("rar").output() {
+                if out.status.success() {
+                    if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                        let p = PathBuf::from(line.trim());
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn create_rar_external(
+        rar_exe: &std::path::Path,
+        inputs: &[PathBuf],
+        output_path: &std::path::Path,
+        level: CompressionLevel,
+        password: Option<&str>,
+    ) -> Result<OperationSummary, String> {
+        let started = std::time::Instant::now();
+        let m_flag = match level {
+            CompressionLevel::Store => "-m0",
+            CompressionLevel::Fast => "-m1",
+            CompressionLevel::Normal => "-m3",
+            CompressionLevel::Maximum => "-m5",
+        };
+        let mut cmd = std::process::Command::new(rar_exe);
+        cmd.args(["a", "-r", "-ep1", "-y", m_flag]);
+        if let Some(pw) = password.filter(|s| !s.is_empty()) {
+            cmd.arg(format!("-p{pw}"));
+        }
+        cmd.arg(output_path);
+        for inp in inputs {
+            cmd.arg(inp);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| trf("Failed to launch Rar.exe: {0}", &[&e]))?;
+        if !out.status.success() {
+            let err_txt = String::from_utf8_lossy(&out.stderr);
+            let std_txt = String::from_utf8_lossy(&out.stdout);
+            let detail = if !err_txt.trim().is_empty() {
+                err_txt.trim()
+            } else {
+                std_txt.trim()
+            };
+            return Err(trf(
+                "Rar.exe failed (exit {0}): {1}",
+                &[
+                    &out.status.code().unwrap_or(-1),
+                    &detail.lines().last().unwrap_or(tr("unknown error")),
+                ],
+            ));
+        }
+        let bytes = std::fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let secs = (elapsed_ms as f64 / 1000.0).max(0.001);
+        Ok(OperationSummary {
+            output_path: output_path.to_path_buf(),
+            format: ArchiveFormat::Rar,
+            files_processed: inputs.len() as u64,
+            bytes_processed: bytes,
+            elapsed_ms,
+            average_speed_mb_s: (bytes as f64 / (1024.0 * 1024.0)) / secs,
+        })
+    }
+
     fn start_create_direct(
         &mut self,
         inputs: Vec<PathBuf>,
@@ -424,6 +571,8 @@ impl RustyRarApp {
         self.cancel = CancelToken::new();
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
+        let rar_exe = (!self.rar_exe_path.trim().is_empty())
+            .then(|| PathBuf::from(self.rar_exe_path.trim()));
         {
             let mut s = shared.lock().unwrap();
             s.busy = true;
@@ -437,16 +586,29 @@ impl RustyRarApp {
             );
         }
         thread::spawn(move || {
-            let tracker = Self::make_tracker("create", shared.clone());
-            let opts = CreateOptions {
-                inputs,
-                output_path,
-                format,
-                level,
-                password,
-                threads: 0,
+            let res = if format == ArchiveFormat::Rar {
+                match rar_exe {
+                    Some(exe) if exe.is_file() => Self::create_rar_external(
+                        &exe,
+                        &inputs,
+                        &output_path,
+                        level,
+                        password.as_deref(),
+                    ),
+                    _ => Err(tr("External Rar.exe not configured. Set its path in Settings.").to_owned()),
+                }
+            } else {
+                let tracker = Self::make_tracker("create", shared.clone());
+                let opts = CreateOptions {
+                    inputs,
+                    output_path,
+                    format,
+                    level,
+                    password,
+                    threads: 0,
+                };
+                create_archive(&opts, &tracker, &cancel).map_err(|e| core_error(&e))
             };
-            let res = create_archive(&opts, &tracker, &cancel).map_err(|e| core_error(&e));
             let mut s = shared.lock().unwrap();
             s.busy = false;
             s.done = true;
@@ -1110,6 +1272,7 @@ impl RustyRarApp {
                         for fmt in [
                             ArchiveFormat::Zip,
                             ArchiveFormat::SevenZ,
+                            ArchiveFormat::Rar,
                             ArchiveFormat::TarGz,
                             ArchiveFormat::Tar,
                             ArchiveFormat::Zst,
@@ -1117,6 +1280,28 @@ impl RustyRarApp {
                             ui.selectable_value(&mut self.create_format, fmt, fmt.label());
                         }
                     });
+                    let rar_ready = !self.rar_exe_path.trim().is_empty()
+                        && std::path::Path::new(self.rar_exe_path.trim()).is_file();
+                    if self.create_format == ArchiveFormat::Rar {
+                        if rar_ready {
+                            ui.label(
+                                RichText::new(trf("Using external Rar.exe: {0}", &[&self.rar_exe_path.trim()]))
+                                    .small()
+                                    .color(Color32::from_rgb(89, 195, 123)),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("Creating .rar requires WinRAR's external Rar.exe."))
+                                        .small()
+                                        .color(Color32::from_rgb(245, 158, 11)),
+                                );
+                                if ui.small_button(tr("Configure in Settings")).clicked() {
+                                    self.show_settings = true;
+                                }
+                            });
+                        }
+                    }
                     ui.horizontal(|ui| {
                         ui.label(tr("Compression:"));
                         ui.selectable_value(&mut self.create_level, CompressionLevel::Store, tr("Store"));
@@ -1124,7 +1309,7 @@ impl RustyRarApp {
                         ui.selectable_value(&mut self.create_level, CompressionLevel::Normal, tr("Normal"));
                         ui.selectable_value(&mut self.create_level, CompressionLevel::Maximum, tr("Max"));
                     });
-                    if self.create_format.supports_encryption() {
+                    if self.create_format.supports_encryption() || self.create_format == ArchiveFormat::Rar {
                         ui.horizontal(|ui| {
                             ui.label(tr("Password (optional):"));
                             ui.add(
@@ -1135,7 +1320,9 @@ impl RustyRarApp {
                         });
                     }
                     ui.add_space(12.0);
-                    let can_go = !self.create_inputs.is_empty() && !busy;
+                    let can_go = !self.create_inputs.is_empty()
+                        && !busy
+                        && (self.create_format != ArchiveFormat::Rar || rar_ready);
                     if ui
                         .add_enabled(
                             can_go,
@@ -1188,6 +1375,56 @@ impl RustyRarApp {
                         ui.selectable_value(&mut self.theme, ThemeMode::Light, tr("Light"));
                     });
                     ui.add_space(8.0);
+                    ui.separator();
+                    ui.strong(tr("External RAR Encoder (optional, Total Commander style)"));
+                    ui.label(
+                        RichText::new(tr("Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code."))
+                            .small()
+                            .weak(),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.rar_exe_path)
+                                    .desired_width(260.0)
+                                    .hint_text(r"C:\Program Files\WinRAR\Rar.exe"),
+                            )
+                            .changed()
+                        {
+                            Self::save_rar_exe_path(&self.rar_exe_path);
+                        }
+                        if ui.button(tr("Browse...")).clicked() {
+                            if let Some(p) = dialogs::pick_rar_exe_dialog() {
+                                self.rar_exe_path = p.to_string_lossy().into_owned();
+                                Self::save_rar_exe_path(&self.rar_exe_path);
+                            }
+                        }
+                        if ui.button(tr("Auto-detect")).clicked() {
+                            if let Some(p) = Self::detect_rar_exe() {
+                                self.rar_exe_path = p.to_string_lossy().into_owned();
+                                Self::save_rar_exe_path(&self.rar_exe_path);
+                                self.toast = Some(trf("Found Rar.exe: {0}", &[&self.rar_exe_path]));
+                            } else {
+                                self.last_error = Some(tr("Rar.exe not found in default WinRAR paths or PATH.").to_owned());
+                            }
+                        }
+                    });
+                    let rar_ok = !self.rar_exe_path.trim().is_empty()
+                        && std::path::Path::new(self.rar_exe_path.trim()).is_file();
+                    ui.label(
+                        RichText::new(if rar_ok {
+                            tr("Status: Rar.exe found — creating .rar archives is enabled.")
+                        } else {
+                            tr("Status: Not configured (extracting .rar still works built-in).")
+                        })
+                        .small()
+                        .color(if rar_ok {
+                            Color32::from_rgb(89, 195, 123)
+                        } else {
+                            Color32::GRAY
+                        }),
+                    );
+                    ui.separator();
                     #[cfg(windows)]
                     {
                         let mut enabled = self.ctx_menu_enabled;

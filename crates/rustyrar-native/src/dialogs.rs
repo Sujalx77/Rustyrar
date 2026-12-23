@@ -110,6 +110,25 @@ pub fn save_archive_dialog(default_name: &str, ext: &str) -> Option<PathBuf> {
     run_ps(&script).map(PathBuf::from)
 }
 
+#[cfg(windows)]
+pub fn pick_rar_exe_dialog() -> Option<PathBuf> {
+    let title = ps_quote(tr("Select WinRAR Rar.exe"));
+    let filter = ps_quote(&format!(
+        "{} (Rar.exe)|Rar.exe;rar.exe|{} (*.exe)|*.exe|{} (*.*)|*.*",
+        tr("RAR Encoder"),
+        tr("Executables"),
+        tr("All Files")
+    ));
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.OpenFileDialog; \
+         $d.Title = {title}; \
+         $d.Filter = {filter}; \
+         if ($d.ShowDialog() -eq 'OK') {{ [Console]::Out.Write($d.FileName) }}"
+    );
+    run_ps(&script).map(PathBuf::from)
+}
+
 #[cfg(target_os = "linux")]
 pub fn open_archive_dialog() -> Option<PathBuf> {
     rfd::FileDialog::new()
@@ -141,6 +160,13 @@ pub fn save_archive_dialog(default_name: &str, ext: &str) -> Option<PathBuf> {
         .save_file()
 }
 
+#[cfg(target_os = "linux")]
+pub fn pick_rar_exe_dialog() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(tr("Select WinRAR Rar.exe"))
+        .pick_file()
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_archive_dialog() -> Option<PathBuf> { None }
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -149,3 +175,5 @@ pub fn pick_files_dialog() -> Vec<PathBuf> { Vec::new() }
 pub fn pick_folder_dialog(_title: &str) -> Option<PathBuf> { None }
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn save_archive_dialog(_default_name: &str, _ext: &str) -> Option<PathBuf> { None }
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn pick_rar_exe_dialog() -> Option<PathBuf> { None }

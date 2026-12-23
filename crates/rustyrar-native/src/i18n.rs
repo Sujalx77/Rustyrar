@@ -348,6 +348,26 @@ fn turkish(key: &str) -> Option<&'static str> {
         "You are on the latest version." => "En son sürümü kullanıyorsunuz.",
         "About RustyRAR by Sujalx7 —" => "RustyRAR hakkında (Sujalx7) —",
 
+        // External RAR encoder
+        "External Rar.exe not configured. Set its path in Settings." => "Harici Rar.exe ayarlanmamış. Yolunu Ayarlar'dan belirtin.",
+        "Failed to launch Rar.exe: {0}" => "Rar.exe başlatılamadı: {0}",
+        "Rar.exe failed (exit {0}): {1}" => "Rar.exe başarısız oldu (çıkış kodu {0}): {1}",
+        "unknown error" => "bilinmeyen hata",
+        "Using external Rar.exe: {0}" => "Harici Rar.exe kullanılıyor: {0}",
+        "Creating .rar requires WinRAR's external Rar.exe." => ".rar oluşturmak için WinRAR'ın Rar.exe dosyası gerekir.",
+        "Configure in Settings" => "Ayarlar'da belirt",
+        "External RAR Encoder (optional, Total Commander style)" => "Harici RAR Kodlayıcı (isteğe bağlı, Total Commander tarzı)",
+        "Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code." => "Programa kapalı kaynak kod eklemeden .rar oluşturabilmek için WinRAR'ın Rar.exe dosyasını gösterin.",
+        "Browse..." => "Gözat...",
+        "Auto-detect" => "Otomatik bul",
+        "Found Rar.exe: {0}" => "Rar.exe bulundu: {0}",
+        "Rar.exe not found in default WinRAR paths or PATH." => "Rar.exe, varsayılan WinRAR klasörlerinde veya PATH içinde bulunamadı.",
+        "Status: Rar.exe found — creating .rar archives is enabled." => "Durum: Rar.exe bulundu, .rar oluşturma etkin.",
+        "Status: Not configured (extracting .rar still works built-in)." => "Durum: Ayarlanmamış (.rar çıkartma yine de çalışır).",
+        "Select WinRAR Rar.exe" => "WinRAR Rar.exe Dosyasını Seçin",
+        "RAR Encoder" => "RAR Kodlayıcı",
+        "Executables" => "Programlar",
+
         // File dialogs
         "Open Archive — RustyRAR" => "Arşiv Aç — RustyRAR",
         "Save Archive — RustyRAR" => "Arşivi Kaydet — RustyRAR",
