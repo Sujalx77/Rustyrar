@@ -1,0 +1,50 @@
+cli:
+  about: "RustyRAR — fast, memory-safe, multi-threaded archive utility"
+  after_help: "Author: Sujalx7 — https://github.com/Sujalx77"
+  error_prefix: "rustyrar error: %{error}"
+
+  flags:
+    lang: "Language code (e.g. en, pt-BR). Overrides environment variables."
+    here: "Extract directly beside the archive"
+    to_folder: "Extract into a subfolder named after the archive"
+    output: "Extract into a custom directory"
+    entry: "Optional specific archive entries to extract"
+
+  commands:
+    list: "List archive entries without extracting"
+    create: "Create a new archive (.zip, .7z, .tar, .tar.gz, .tar.zst, .gz, .zst)"
+    extract: "Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .gz, .zst)"
+    test: "Verify archive integrity and checksums"
+    preview: "Preview a text, code, or image entry inside an archive"
+
+  output:
+    list_header: "%{path} (%{format}) — %{files} files, %{folders} folders, %{size} uncompressed"
+    col_size: "Size"
+    col_packed: "Packed"
+    col_ratio: "Ratio"
+    col_enc: "Enc"
+    col_path: "Path"
+    dir_marker: "<DIR>"
+    created_summary: "Created %{path} (%{format}) — %{files} files (%{size}) in %{ms} ms (%{speed} MB/s)"
+    extracted_summary: "Extracted to %{path} (%{format}) — %{files} files (%{size}) in %{ms} ms (%{speed} MB/s)"
+    tested_summary: "Verified %{path} (%{format}) — %{files} files (%{size}) OK in %{ms} ms"
+    preview_text_header: "--- [%{language}] %{entry} ---"
+    preview_image: "Image (%{mime}, %{size})"
+    preview_binary: "%{message} (%{size})"
+
+  progress:
+    status: "[%{percent}%] %{done}/%{total} files · %{speed} MB/s · %{file}"
+
+error:
+  io: "I/O error: %{detail}"
+  zip: "ZIP archive error: %{detail}"
+  seven_z: "7z archive error: %{detail}"
+  rar: "RAR archive error: %{detail}"
+  unsupported_format: "unsupported archive format: %{detail}"
+  unsafe_path: "unsafe path blocked (Zip-Slip protection) for entry '%{entry}': %{reason}"
+  password_required: "password required to open or extract this archive"
+  invalid_password: "incorrect password for encrypted archive"
+  entry_not_found: "entry not found inside archive: %{detail}"
+  already_exists: "destination file already exists: %{detail}"
+  invalid_input: "invalid input: %{detail}"
+  cancelled: "operation cancelled by user"

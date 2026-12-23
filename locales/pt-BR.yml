@@ -1,0 +1,50 @@
+cli:
+  about: "RustyRAR — utilitário de arquivos compactados rápido, seguro em memória e multithread"
+  after_help: "Autor: Sujalx7 — https://github.com/Sujalx77"
+  error_prefix: "erro do rustyrar: %{error}"
+
+  flags:
+    lang: "Código do idioma (ex.: en, pt-BR). Sobrepõe as variáveis de ambiente."
+    here: "Extrair diretamente ao lado do arquivo compactado"
+    to_folder: "Extrair em uma subpasta com o nome do arquivo compactado"
+    output: "Extrair em um diretório personalizado"
+    entry: "Entradas específicas do arquivo compactado para extrair (opcional)"
+
+  commands:
+    list: "Listar entradas do arquivo compactado sem extrair"
+    create: "Criar um novo arquivo compactado (.zip, .7z, .tar, .tar.gz, .tar.zst, .gz, .zst)"
+    extract: "Extrair um arquivo compactado (.zip, .rar, .7z, .tar, .tar.gz, .gz, .zst)"
+    test: "Verificar a integridade e os checksums do arquivo compactado"
+    preview: "Pré-visualizar uma entrada de texto, código ou imagem dentro do arquivo"
+
+  output:
+    list_header: "%{path} (%{format}) — %{files} arquivos, %{folders} pastas, %{size} descompactados"
+    col_size: "Tamanho"
+    col_packed: "Compactado"
+    col_ratio: "Taxa"
+    col_enc: "Crip"
+    col_path: "Caminho"
+    dir_marker: "<DIR>"
+    created_summary: "Criado %{path} (%{format}) — %{files} arquivos (%{size}) em %{ms} ms (%{speed} MB/s)"
+    extracted_summary: "Extraído para %{path} (%{format}) — %{files} arquivos (%{size}) em %{ms} ms (%{speed} MB/s)"
+    tested_summary: "Verificado %{path} (%{format}) — %{files} arquivos (%{size}) OK em %{ms} ms"
+    preview_text_header: "--- [%{language}] %{entry} ---"
+    preview_image: "Imagem (%{mime}, %{size})"
+    preview_binary: "%{message} (%{size})"
+
+  progress:
+    status: "[%{percent}%] %{done}/%{total} arquivos · %{speed} MB/s · %{file}"
+
+error:
+  io: "erro de E/S: %{detail}"
+  zip: "erro de arquivo ZIP: %{detail}"
+  seven_z: "erro de arquivo 7z: %{detail}"
+  rar: "erro de arquivo RAR: %{detail}"
+  unsupported_format: "formato de arquivo não suportado: %{detail}"
+  unsafe_path: "caminho inseguro bloqueado (proteção Zip-Slip) para a entrada '%{entry}': %{reason}"
+  password_required: "senha necessária para abrir ou extrair este arquivo"
+  invalid_password: "senha incorreta para o arquivo criptografado"
+  entry_not_found: "entrada não encontrada dentro do arquivo: %{detail}"
+  already_exists: "o arquivo de destino já existe: %{detail}"
+  invalid_input: "entrada inválida: %{detail}"
+  cancelled: "operação cancelada pelo usuário"
