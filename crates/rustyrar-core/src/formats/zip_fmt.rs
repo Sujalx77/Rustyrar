@@ -1,10 +1,4 @@
-use rayon::prelude::*;
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::Path;
-use zip::write::SimpleFileOptions;
-use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
-
+use crate::RustyRarError;
 use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
@@ -12,7 +6,14 @@ use crate::model::{
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedWriter};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
-use crate::RustyRarError;
+use rayon::prelude::*;
+use std::fs::{self, File};
+use std::io::Cursor;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::Path;
+use tempfile::NamedTempFile;
+use zip::write::SimpleFileOptions;
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
     let file = BufReader::new(File::open(path)?);
@@ -103,18 +104,157 @@ pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, R
     build_listing(path, ArchiveFormat::Zip, entries)
 }
 
+#[derive(Debug)]
+struct CompressedZipPayload {
+    archive: Vec<u8>,
+    uncompressed_size: u64,
+}
+
 enum PreparedZipPayload {
     InMemory(Vec<u8>),
+    Compressed(CompressedZipPayload),
     StreamFromDisk,
 }
 
-struct PreparedZipEntry {
-    archive_path: String,
-    disk_path: std::path::PathBuf,
+struct PreparedZipEntry<'a> {
+    archive_path: &'a str,
+    disk_path: &'a Path,
     is_dir: bool,
     payload: PreparedZipPayload,
 }
 
+#[inline]
+fn requires_zip64(size: u64) -> bool {
+    const ZIP32_SIZE_LIMIT: u64 = u32::MAX as u64;
+    const ZIP64_SAFETY_MARGIN: u64 = 64 * 1024 * 1024;
+
+    size >= ZIP32_SIZE_LIMIT - ZIP64_SAFETY_MARGIN
+}
+
+fn read_file_bounded(
+    path: &Path,
+    expected_size: u64,
+    cancel: &CancelToken,
+) -> Result<Option<Vec<u8>>, RustyRarError> {
+    const CHUNK_SIZE: usize = 256 * 1024;
+    cancel.check()?;
+    let mut file = File::open(path)?;
+    if file.metadata()?.len() != expected_size {
+        return Ok(None);
+    }
+    let mut data = vec![0u8; expected_size as usize];
+    for chunk in data.chunks_mut(CHUNK_SIZE) {
+        cancel.check()?;
+        file.read_exact(chunk)?;
+    }
+    cancel.check()?;
+    let mut extra = [0u8; 1];
+    if file.read(&mut extra)? != 0 {
+        return Ok(None);
+    }
+    Ok(Some(data))
+}
+
+fn prepare_zip_payload(
+    archive_path: &str,
+    disk_path: &Path,
+    size: u64,
+    is_dir: bool,
+    level: CompressionLevel,
+    parallel_compression: bool,
+    cancel: &CancelToken,
+) -> Result<PreparedZipPayload, RustyRarError> {
+    const PARALLEL_READ_CAP: u64 = 16 * 1024 * 1024;
+
+    cancel.check()?;
+
+    if is_dir || size > PARALLEL_READ_CAP {
+        return Ok(PreparedZipPayload::StreamFromDisk);
+    }
+
+    let Some(data) = read_file_bounded(disk_path, size, cancel)? else {
+        return Ok(PreparedZipPayload::StreamFromDisk);
+    };
+
+    if !parallel_compression {
+        return Ok(PreparedZipPayload::InMemory(data));
+    }
+
+    let payload = prepare_compressed_payload(archive_path, data, level, cancel)?;
+
+    Ok(PreparedZipPayload::Compressed(payload))
+}
+fn prepare_compressed_payload(
+    archive_path: &str,
+    data: Vec<u8>,
+    level: CompressionLevel,
+    cancel: &CancelToken,
+) -> Result<CompressedZipPayload, RustyRarError> {
+    const CHUNK_SIZE: usize = 256 * 1024;
+
+    cancel.check()?;
+
+    let uncompressed_size = data.len() as u64;
+
+    let options = match level {
+        CompressionLevel::Store => {
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+        }
+        _ => SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(level.zip_level())),
+    }
+    .large_file(requires_zip64(uncompressed_size));
+    let initial_capacity = if matches!(level, CompressionLevel::Store) {
+        data.len().saturating_add(4096)
+    } else {
+        (data.len() / 4).clamp(4096, 1024 * 1024)
+    };
+    let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(initial_capacity)));
+    writer.start_file(archive_path, options)?;
+    for chunk in data.chunks(CHUNK_SIZE) {
+        cancel.check()?;
+        writer.write_all(chunk)?;
+        cancel.check()?;
+    }
+    cancel.check()?;
+    let archive = writer.finish()?.into_inner();
+    cancel.check()?;
+    Ok(CompressedZipPayload {
+        archive,
+        uncompressed_size,
+    })
+}
+
+const BUFFER_SIZE: usize = 1024 * 1024;
+const PARALLEL_READ_CAP: u64 = 16 * 1024 * 1024;
+const MEMORY_BUDGET: u64 = 128 * 1024 * 1024;
+const MAX_BATCH_ENTRIES: usize = 1024;
+const CANCEL_CHECK_INTERVAL: usize = 256 * 1024;
+
+const COMPRESSION_WORKSPACE: u64 = 2 * 1024 * 1024;
+const ZIP_METADATA_RESERVE: u64 = 512 * 1024;
+
+#[inline]
+fn estimate_entry_memory(size: u64, is_dir: bool, parallel_compression: bool) -> u64 {
+    if is_dir || size > PARALLEL_READ_CAP {
+        return 0;
+    }
+
+    if !parallel_compression {
+        return size;
+    }
+
+    let fragment_size = estimate_fragment_size(size);
+
+    size.saturating_add(fragment_size.saturating_mul(2))
+        .saturating_add(COMPRESSION_WORKSPACE)
+}
+#[inline]
+fn estimate_fragment_size(size: u64) -> u64 {
+    size.saturating_add(size / 8)
+        .saturating_add(ZIP_METADATA_RESERVE)
+}
 /// Create a `.zip` archive with Rayon parallel file loading + optional AES-256 encryption.
 pub fn create_zip(
     inputs: &[std::path::PathBuf],
@@ -126,50 +266,28 @@ pub fn create_zip(
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+
+    let parent = output_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    fs::create_dir_all(parent)?;
 
     let (items, total_bytes) = collect_input_items(inputs)?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
+
     tracker.set_totals(file_count, total_bytes);
 
     let pool = build_rayon_pool(threads)?;
-    const PARALLEL_READ_CAP: u64 = 16 * 1024 * 1024;
-    let prepared: Vec<PreparedZipEntry> = pool.install(|| {
-        items
-            .par_iter()
-            .map(|item| {
-                cancel.check()?;
-                if item.is_dir {
-                    return Ok(PreparedZipEntry {
-                        archive_path: item.archive_path.clone(),
-                        disk_path: item.disk_path.clone(),
-                        is_dir: true,
-                        payload: PreparedZipPayload::StreamFromDisk,
-                    });
-                }
-                if item.size <= PARALLEL_READ_CAP {
-                    let data = fs::read(&item.disk_path)?;
-                    Ok(PreparedZipEntry {
-                        archive_path: item.archive_path.clone(),
-                        disk_path: item.disk_path.clone(),
-                        is_dir: false,
-                        payload: PreparedZipPayload::InMemory(data),
-                    })
-                } else {
-                    Ok(PreparedZipEntry {
-                        archive_path: item.archive_path.clone(),
-                        disk_path: item.disk_path.clone(),
-                        is_dir: false,
-                        payload: PreparedZipPayload::StreamFromDisk,
-                    })
-                }
-            })
-            .collect::<Result<Vec<_>, RustyRarError>>()
-    })?;
 
-    let out_file = BufWriter::with_capacity(1024 * 1024, File::create(output_path)?);
+    let parallel_compression =
+        password.is_none() && threads > 1 && level != CompressionLevel::Store;
+
+    let mut temp_file = NamedTempFile::new_in(parent)?;
+
+    let out_file = BufWriter::with_capacity(BUFFER_SIZE, temp_file.as_file_mut());
+
     let mut writer = ZipWriter::new(out_file);
 
     let base_options = if level == CompressionLevel::Store {
@@ -185,46 +303,122 @@ pub fn create_zip(
     } else {
         base_options
     };
-
-    for entry in prepared {
+    let mut buffer = vec![0u8; BUFFER_SIZE];
+    let mut offset = 0;
+    while offset < items.len() {
         cancel.check()?;
-        tracker.set_current_file(&entry.archive_path);
-        if entry.is_dir {
-            writer.add_directory(&entry.archive_path, SimpleFileOptions::default())?;
-            continue;
+        let mut end = offset;
+        let mut batch_memory = 0u64;
+        while end < items.len() && end - offset < MAX_BATCH_ENTRIES {
+            let item = &items[end];
+            let required_memory =
+                estimate_entry_memory(item.size, item.is_dir, parallel_compression);
+
+            if end > offset && batch_memory.saturating_add(required_memory) > MEMORY_BUDGET {
+                break;
+            }
+            batch_memory = batch_memory.saturating_add(required_memory);
+            end += 1;
         }
 
-        match entry.payload {
-            PreparedZipPayload::InMemory(data) => {
-                writer.start_file(&entry.archive_path, file_options)?;
-                let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
-                tw.write_all(&data)?;
-                tracker.inc_files(1);
+        let prepared: Vec<PreparedZipEntry<'_>> = pool.install(|| {
+            items[offset..end]
+                .par_iter()
+                .map(|item| {
+                    let required_memory =
+                        estimate_entry_memory(item.size, item.is_dir, parallel_compression);
+
+                    let payload = if required_memory > MEMORY_BUDGET {
+                        PreparedZipPayload::StreamFromDisk
+                    } else {
+                        prepare_zip_payload(
+                            item.archive_path.as_str(),
+                            item.disk_path.as_path(),
+                            item.size,
+                            item.is_dir,
+                            level,
+                            parallel_compression,
+                            cancel,
+                        )?
+                    };
+
+                    Ok(PreparedZipEntry {
+                        archive_path: item.archive_path.as_str(),
+                        disk_path: item.disk_path.as_path(),
+                        is_dir: item.is_dir,
+                        payload,
+                    })
+                })
+                .collect::<Result<Vec<_>, RustyRarError>>()
+        })?;
+        for entry in prepared {
+            cancel.check()?;
+            tracker.set_current_file(entry.archive_path);
+            if entry.is_dir {
+                writer.add_directory(entry.archive_path, SimpleFileOptions::default())?;
+                continue;
             }
-            PreparedZipPayload::StreamFromDisk => {
-                let opts = if fs::metadata(&entry.disk_path)?.len() > u32::MAX as u64 {
-                    file_options.large_file(true)
-                } else {
-                    file_options
-                };
-                writer.start_file(&entry.archive_path, opts)?;
-                let mut f = BufReader::with_capacity(1024 * 1024, File::open(&entry.disk_path)?);
-                let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
-                let mut buf = vec![0u8; 1024 * 1024];
-                loop {
-                    let n = f.read(&mut buf)?;
-                    if n == 0 {
-                        break;
+            match entry.payload {
+                PreparedZipPayload::InMemory(data) => {
+                    let opts = file_options.large_file(requires_zip64(data.len() as u64));
+                    writer.start_file(entry.archive_path, opts)?;
+                    let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
+                    for chunk in data.chunks(CANCEL_CHECK_INTERVAL) {
+                        cancel.check()?;
+                        tw.write_all(chunk)?;
                     }
-                    tw.write_all(&buf[..n])?;
                 }
-                tracker.inc_files(1);
-            }
-        }
-    }
+                PreparedZipPayload::StreamFromDisk => {
+                    let mut file = File::open(entry.disk_path)?;
+                    let opts = file_options.large_file(requires_zip64(file.metadata()?.len()));
+                    writer.start_file(entry.archive_path, opts)?;
+                    let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
+                    loop {
+                        cancel.check()?;
+                        let n = match file.read(&mut buffer) {
+                            Ok(0) => break,
+                            Ok(n) => n,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                                continue;
+                            }
+                            Err(e) => return Err(e.into()),
+                        };
+                        for chunk in buffer[..n].chunks(CANCEL_CHECK_INTERVAL) {
+                            cancel.check()?;
+                            tw.write_all(chunk)?;
+                        }
+                    }
+                }
 
-    writer.finish()?;
+                PreparedZipPayload::Compressed(payload) => {
+                    cancel.check()?;
+                    let uncompressed_size = payload.uncompressed_size;
+                    let mut fragment = ZipArchive::new(Cursor::new(payload.archive))?;
+                    let file = fragment.by_index(0)?;
+                    writer.raw_copy_file(file)?;
+                    tracker.inc_bytes(uncompressed_size);
+                    cancel.check()?;
+                }
+            }
+            tracker.inc_files(1);
+        }
+
+        offset = end;
+    }
+    cancel.check()?;
+    {
+        let mut output = writer.finish()?;
+        output.flush()?;
+    }
+    cancel.check()?;
+    temp_file.as_file().sync_all()?;
+    cancel.check()?;
+    temp_file
+        .persist(output_path)
+        .map_err(|error| error.error)?;
+
     tracker.finish();
+
     let snap = tracker.snapshot();
 
     Ok(OperationSummary {
@@ -275,7 +469,9 @@ pub fn extract_zip(
                 .map_err(map_zip_decrypt_error)?;
             (e.name()?.into_owned(), e.is_dir(), e.size())
         } else {
-            basic.ok_or_else(|| RustyRarError::InvalidInput("missing zip entry metadata".to_owned()))?
+            basic.ok_or_else(|| {
+                RustyRarError::InvalidInput("missing zip entry metadata".to_owned())
+            })?
         };
 
         let norm = normalize_archive_entry_path(&raw_name)?;

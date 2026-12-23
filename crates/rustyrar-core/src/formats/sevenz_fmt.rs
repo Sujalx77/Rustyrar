@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
+use crate::RustyRarError;
 use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
@@ -13,7 +14,6 @@ use crate::model::{
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedWriter};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
-use crate::RustyRarError;
 
 pub fn list_7z(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);

@@ -3,6 +3,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use tar::Builder;
 
+use crate::RustyRarError;
 use crate::formats::{build_listing, collect_input_items, make_entry, tar_fmt::write_tar_items};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
@@ -10,7 +11,6 @@ use crate::model::{
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedReader, TrackedWriter};
 use crate::security::sanitize_extract_path;
-use crate::RustyRarError;
 
 pub fn list_zst(path: &Path) -> Result<ArchiveListing, RustyRarError> {
     let archive_size = fs::metadata(path)?.len();

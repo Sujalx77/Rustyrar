@@ -139,9 +139,18 @@ fn format_hex_dump(bytes: &[u8]) -> String {
         let hex_cols: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
         let ascii: String = chunk
             .iter()
-            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' })
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
             .collect();
-        lines.push(format!("{offset:08X}  {:<47}  |{ascii}|", hex_cols.join(" ")));
+        lines.push(format!(
+            "{offset:08X}  {:<47}  |{ascii}|",
+            hex_cols.join(" ")
+        ));
     }
     lines.join("\n")
 }

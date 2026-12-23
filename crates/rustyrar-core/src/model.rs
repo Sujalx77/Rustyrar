@@ -48,7 +48,13 @@ impl ArchiveFormat {
     pub fn supports_create(self) -> bool {
         matches!(
             self,
-            Self::Zip | Self::SevenZ | Self::Tar | Self::TarGz | Self::TarZst | Self::Zst | Self::Gz
+            Self::Zip
+                | Self::SevenZ
+                | Self::Tar
+                | Self::TarGz
+                | Self::TarZst
+                | Self::Zst
+                | Self::Gz
         )
     }
 

@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::model::{ArchiveEntry, ArchiveListing, ArchiveFormat};
-use crate::security::normalize_archive_entry_path;
 use crate::RustyRarError;
+use crate::model::{ArchiveEntry, ArchiveFormat, ArchiveListing};
+use crate::security::normalize_archive_entry_path;
 
 /// Source item collected from disk for archiving.
 #[derive(Debug, Clone)]

@@ -3,12 +3,12 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use unrar::Archive;
 
+use crate::RustyRarError;
 use crate::formats::{build_listing, format_unix_timestamp, make_entry, matches_selection};
 use crate::model::{ArchiveFormat, ArchiveListing, OperationSummary, PreviewContent, TestSummary};
 use crate::preview::build_preview;
 use crate::progress::{CancelToken, ProgressTracker};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
-use crate::RustyRarError;
 
 pub fn list_rar(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
     let open = match password {
@@ -208,7 +208,10 @@ fn map_rar_error(err: unrar::error::UnrarError) -> RustyRarError {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("missing password") || lower.contains("password required") {
         RustyRarError::PasswordRequired
-    } else if lower.contains("bad password") || lower.contains("wrong password") || lower.contains("checksum") {
+    } else if lower.contains("bad password")
+        || lower.contains("wrong password")
+        || lower.contains("checksum")
+    {
         RustyRarError::InvalidPassword
     } else {
         RustyRarError::Rar(msg)

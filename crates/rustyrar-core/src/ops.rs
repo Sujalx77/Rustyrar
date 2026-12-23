@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::RustyRarError;
 use crate::detect::{archive_folder_stem, detect_format};
 use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zstd_fmt};
 use crate::model::{
@@ -7,7 +8,6 @@ use crate::model::{
     PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
-use crate::RustyRarError;
 
 /// Inspect an archive's contents without extracting it to disk.
 pub fn list_archive(
