@@ -14,10 +14,11 @@ pub enum Language {
     Ru,
     ZhHant,
     ZhHans,
+    Ja,
 }
 
 impl Language {
-    pub const ALL: [Language; 9] = [
+    pub const ALL: [Language; 10] = [
         Language::En,
         Language::Es,
         Language::Tr,
@@ -27,6 +28,7 @@ impl Language {
         Language::Ru,
         Language::ZhHant,
         Language::ZhHans,
+        Language::Ja,
     ];
 
     /// Stable code stored in `native_settings.json`.
@@ -41,6 +43,7 @@ impl Language {
             Language::Ru => "ru",
             Language::ZhHant => "zh-hant",
             Language::ZhHans => "zh-hans",
+            Language::Ja => "ja",
         }
     }
 
@@ -56,6 +59,7 @@ impl Language {
             Language::Ru => "Русский",
             Language::ZhHant => "繁體中文",
             Language::ZhHans => "简体中文",
+            Language::Ja => "日本語",
         }
     }
 
@@ -156,6 +160,7 @@ fn windows_ui_language() -> Option<&'static str> {
         0x0C => "fr",
         0x16 => "pt",
         0x19 => "ru",
+        0x11 => "ja",
         _ => "en",
     })
 }
@@ -175,6 +180,7 @@ pub fn tr<'a>(lang: Language, key: &'a str) -> &'a str {
         Language::Ru => RU,
         Language::ZhHant => ZH_HANT,
         Language::ZhHans => ZH_HANS,
+        Language::Ja => JA,
     };
     match table.iter().find(|(en, _)| *en == key) {
         Some((_, translated)) => translated,
@@ -1237,6 +1243,136 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("OK", "确定"),
 ];
 
+static JA: &[(&str, &str)] = &[
+    ("File", "ファイル"),
+    ("Commands", "コマンド"),
+    ("Tools", "ツール"),
+    ("Options", "オプション"),
+    ("Help", "ヘルプ"),
+    ("Open Archive...", "書庫を開く..."),
+    ("Create Archive...", "書庫を作成..."),
+    ("Exit", "終了"),
+    ("Extract Here", "ここに展開"),
+    ("Extract to Folder", "フォルダーに展開"),
+    ("Smart Extract (BandiZip-style)", "スマート展開（BandiZip風）"),
+    ("Extract To...", "展開先を指定..."),
+    ("Test Archive", "書庫をテスト"),
+    ("Clear Current View", "現在の表示をクリア"),
+    ("Settings...", "設定..."),
+    ("Light Theme (Classic WinRAR)", "ライトテーマ（クラシックWinRAR）"),
+    ("Dark Theme", "ダークテーマ"),
+    ("GitHub Repository", "GitHubリポジトリ"),
+    ("Add", "追加"),
+    ("Open", "開く"),
+    ("Extract To", "展開先"),
+    ("Smart", "スマート"),
+    ("Test", "テスト"),
+    ("Find", "検索"),
+    ("Info", "情報"),
+    ("Settings", "設定"),
+    ("Settings*", "設定*"),
+    ("Here (single root item)", "ここ（ルート項目が1つ）"),
+    ("New subfolder (multiple items)", "新しいサブフォルダー（複数項目）"),
+    ("Custom", "カスタム"),
+    ("Smart Extract → {}", "スマート展開 → {}"),
+    ("Type in the Filter box on the right to search entries.", "右側のフィルター欄に入力して項目を検索できます。"),
+    ("Drop an archive here or click Open...", "書庫をここにドロップするか「開く...」をクリック"),
+    ("Filter entries...", "項目をフィルター..."),
+    ("Total {} folders and {} files  •  {} unpacked ({} packed, {})", "合計 {} フォルダー、{} ファイル  •  {} 展開後（{} 圧縮後、{}）"),
+    ("RustyRAR v{} by Sujalx7", "RustyRAR v{} by Sujalx7"),
+    ("RustyRAR v{}  •  ZIP / RAR / 7Z / TAR / ZST  •  Zero WebView2", "RustyRAR v{}  •  ZIP / RAR / 7Z / TAR / ZST  •  WebView2不要"),
+    ("Made by Sujal🌸", "Sujal🌸 作"),
+    ("Name", "名前"),
+    ("Size", "サイズ"),
+    ("Type", "種類"),
+    ("Packed", "圧縮後"),
+    ("Ratio", "圧縮率"),
+    ("Modified", "更新日時"),
+    ("Method", "方式"),
+    ("File folder", "ファイルフォルダー"),
+    ("{} File", "{} ファイル"),
+    ("Drop an archive here to open", "開く書庫をここにドロップ"),
+    ("Supports ZIP, RAR (extract), 7Z, TAR, TAR.GZ, TAR.ZST, GZ, and ZST", "ZIP、RAR（展開）、7Z、TAR、TAR.GZ、TAR.ZST、GZ、ZSTに対応"),
+    ("Open Archive", "書庫を開く"),
+    ("Create Archive", "書庫を作成"),
+    ("Add Files", "ファイルを追加"),
+    ("Add Folder", "フォルダーを追加"),
+    ("Clear", "クリア"),
+    ("No files or folders selected.", "ファイルもフォルダーも選択されていません。"),
+    ("Format:", "形式:"),
+    ("Using external Rar.exe: {}", "外部Rar.exeを使用中: {}"),
+    ("Creating .rar requires WinRAR's external Rar.exe.", ".rarの作成にはWinRARの外部Rar.exeが必要です。"),
+    ("Configure in Settings", "設定で構成"),
+    ("Compression:", "圧縮:"),
+    ("Store", "無圧縮"),
+    ("Fast", "高速"),
+    ("Normal", "標準"),
+    ("Max", "最大"),
+    ("Password (optional):", "パスワード（任意）:"),
+    ("Select Folder to Compress", "圧縮するフォルダーを選択"),
+    ("Select Extract Folder", "展開先フォルダーを選択"),
+    ("Color theme:", "カラーテーマ:"),
+    ("Dark", "ダーク"),
+    ("Light", "ライト"),
+    ("Language:", "言語:"),
+    ("External RAR Encoder (optional, Total Commander style)", "外部RARエンコーダー（任意、Total Commander風）"),
+    ("Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code.", "プロプライエタリなコードを同梱せずに.rarを作成できるよう、WinRARのRar.exeを指定してください。"),
+    ("Browse...", "参照..."),
+    ("Auto-detect", "自動検出"),
+    ("Found Rar.exe: {}", "Rar.exeが見つかりました: {}"),
+    ("Rar.exe not found in default WinRAR paths or PATH.", "既定のWinRARパスにもPATHにもRar.exeが見つかりません。"),
+    ("Status: Rar.exe found — creating .rar archives is enabled.", "状態: Rar.exeが見つかりました — .rarの作成が有効です。"),
+    ("Status: Not configured (extracting .rar still works built-in).", "状態: 未構成（.rarの展開は内蔵機能で動作します）。"),
+    ("Windows Explorer right-click menu (HKCU, no admin)", "Windowsエクスプローラーの右クリックメニュー（HKCU、管理者不要）"),
+    ("Updates", "更新"),
+    ("Current: v{}", "現在: v{}"),
+    ("Check now", "今すぐ確認"),
+    ("Checking GitHub Releases...", "GitHubリリースを確認中..."),
+    ("New version v{} available!", "新しいバージョン v{} が利用できます！"),
+    ("Download & Install Update", "更新をダウンロードしてインストール"),
+    ("You are on the latest version.", "最新バージョンを使用しています。"),
+    ("About RustyRAR by Sujalx7 —", "RustyRAR by Sujalx7 について —"),
+    ("Operation cancelled", "操作がキャンセルされました"),
+    ("Cancel", "キャンセル"),
+    ("Close", "閉じる"),
+    ("Files: {} / {}", "ファイル: {} / {}"),
+    ("Size: {} / {}", "サイズ: {} / {}"),
+    ("Speed: {} MB/s", "速度: {} MB/s"),
+    ("ETA: {}s", "残り時間: {}s"),
+    ("Elapsed: {}s", "経過時間: {}s"),
+    ("Output: {}", "出力: {}"),
+    ("Closes in {}s", "{}s後に閉じます"),
+    ("RustyRAR — Creating Archive", "RustyRAR — 書庫を作成中"),
+    ("RustyRAR — Extracting", "RustyRAR — 展開中"),
+    ("Opened {} ({} files)", "{} を開きました（{} ファイル）"),
+    ("Extracting {}...", "{} を展開中..."),
+    ("Extracted {} files ({}) in {}s", "{} ファイルを展開しました（{}、{}s）"),
+    ("Creating {}...", "{} を作成中..."),
+    ("Created {} ({} files, {}) in {}s", "{} を作成しました（{} ファイル、{}、{}s）"),
+    ("Testing archive integrity...", "書庫の整合性をテスト中..."),
+    ("Created {} ({})", "{} を作成しました（{}）"),
+    ("Integrity OK: {} files verified ({})", "整合性OK: {} ファイルを検証しました（{}）"),
+    ("Save Archive — RustyRAR", "書庫を保存 — RustyRAR"),
+    ("Open Archive — RustyRAR", "書庫を開く — RustyRAR"),
+    ("Select WinRAR Rar.exe", "WinRAR Rar.exeを選択"),
+    ("Select Files to Compress", "圧縮するファイルを選択"),
+    ("Supported Archives", "対応書庫"),
+    ("All Files", "すべてのファイル"),
+    ("Archive", "書庫"),
+    ("Archives", "書庫"),
+    ("All files", "すべてのファイル"),
+    ("Compress with RustyRAR", "RustyRARで圧縮"),
+    ("Open with RustyRAR", "RustyRARで開く"),
+    ("Extract Here (RustyRAR)", "ここに展開（RustyRAR）"),
+    ("Extract to Folder (RustyRAR)", "フォルダーに展開（RustyRAR）"),
+    ("Windows Explorer context menu is available only on Windows.", "WindowsエクスプローラーのコンテキストメニューはWindowsでのみ利用できます。"),
+    ("Password required", "パスワードが必要です"),
+    ("Enter the password for {}", "{} のパスワードを入力してください"),
+    ("Incorrect password. Try again.", "パスワードが正しくありません。もう一度お試しください。"),
+    ("Show password", "パスワードを表示"),
+    ("OK", "OK"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1251,6 +1387,7 @@ mod tests {
             (Language::Ru, RU),
             (Language::ZhHant, ZH_HANT),
             (Language::ZhHans, ZH_HANS),
+            (Language::Ja, JA),
         ]
     }
 
@@ -1327,9 +1464,9 @@ mod tests {
     #[test]
     fn apple_languages_parses_first_supported() {
         let sample = "(\n    \"ja-JP\",\n    \"zh-Hant-TW\",\n    \"en-TW\"\n)\n";
-        assert_eq!(parse_apple_languages(sample), Some(Language::ZhHant));
+        assert_eq!(parse_apple_languages(sample), Some(Language::Ja));
         let simplified = "(\n    \"zh-Hans-CN\"\n)\n";
         assert_eq!(parse_apple_languages(simplified), Some(Language::ZhHans));
-        assert_eq!(parse_apple_languages("(\n    \"ja-JP\"\n)\n"), None);
+        assert_eq!(parse_apple_languages("(\n    \"ja-JP\"\n)\n"), Some(Language::Ja));
     }
 }
