@@ -57,14 +57,24 @@ impl Language {
         Self::ALL.into_iter().find(|l| l.code() == base)
     }
 
+    /// Resolve the first recognized locale from a single locale value or a
+    /// colon-separated `LANGUAGE` priority list (e.g. `"pt_BR:es:en"`).
+    pub fn from_locale_list(value: &str) -> Option<Self> {
+        for entry in value.split(':') {
+            let base = entry.split(['.', '@']).next().unwrap_or("");
+            if let Some(l) = Self::from_code(base) {
+                return Some(l);
+            }
+        }
+        None
+    }
+
     /// Best guess from the operating system, else English.
     pub fn detect() -> Self {
         for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
             if let Ok(v) = std::env::var(var) {
-                if let Some(base) = v.split(['.', '@']).next() {
-                    if let Some(l) = Self::from_code(base) {
-                        return l;
-                    }
+                if let Some(l) = Self::from_locale_list(&v) {
+                    return l;
                 }
             }
         }
@@ -1044,6 +1054,22 @@ static RU: &[(&str, &str)] = &[
     ("operation cancelled by user", "операция отменена пользователем"),
 ];
 
+/// Check whether `key` has an explicit entry in `lang`'s translation table.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn has_translation(lang: Language, key: &str) -> bool {
+    let table: &'static [(&'static str, &'static str)] = match lang {
+        Language::En => return true,
+        Language::Es => ES,
+        Language::Tr => TR,
+        Language::De => DE,
+        Language::Fr => FR,
+        Language::Pt => PT,
+        Language::Ru => RU,
+    };
+    table.iter().any(|(en, _)| *en == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,6 +1094,12 @@ mod tests {
     fn every_language_translates_every_english_key() {
         let english: Vec<&str> = ES.iter().map(|(en, _)| *en).collect();
         for (lang, table) in tables() {
+            assert_eq!(
+                table.len(),
+                english.len(),
+                "{} entry count differs from ES",
+                lang.code()
+            );
             for key in &english {
                 let entry = table.iter().find(|(en, _)| en == key);
                 assert!(entry.is_some(), "{} has no entry for {key}", lang.code());
@@ -1119,5 +1151,11 @@ mod tests {
         }
         assert_eq!(Language::from_code("es_MX.UTF-8"), Some(Language::Es));
         assert_eq!(Language::from_code("xx"), None);
+        assert_eq!(Language::from_locale_list("es:en"), Some(Language::Es));
+        assert_eq!(
+            Language::from_locale_list("xx:pt_BR.UTF-8:en"),
+            Some(Language::Pt)
+        );
+        assert_eq!(Language::from_locale_list("xx:yy"), None);
     }
 }

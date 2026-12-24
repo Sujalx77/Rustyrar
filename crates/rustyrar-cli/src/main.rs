@@ -9,6 +9,7 @@ use rustyrar_core::{
     ProgressTracker, RustyRarError, create_archive, detect_by_extension, extract_archive,
     list_archive, preview_entry, test_archive,
 };
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -125,27 +126,34 @@ enum Commands {
     },
 }
 
-/// Extract `--lang <value>` or `--lang=<value>` from raw CLI arguments
-/// before `clap` parses the command, so `--help` can be localized.
+/// Pre-scan OS arguments for `--lang <value>` or `--lang=<value>` before Clap
+/// runs, without requiring non-option filesystem arguments to be valid UTF-8.
+///
+/// Tracks the last occurrence before `--` so global `--lang` precedence at the
+/// subcommand level matches Clap's effective `cli.lang` value.
 fn extract_lang_flag<I, S>(args: I) -> Option<String>
 where
     I: IntoIterator<Item = S>,
-    S: AsRef<str>,
+    S: AsRef<OsStr>,
 {
+    let mut last = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
-        let s = arg.as_ref();
-        if s == "--" {
+        let os = arg.as_ref();
+        if os == OsStr::new("--") {
             break;
         }
-        if s == "--lang" {
-            return iter.next().map(|v| v.as_ref().to_owned());
+        if os == OsStr::new("--lang") {
+            if let Some(value) = iter.next() {
+                last = Some(value.as_ref().to_str().unwrap_or("").to_owned());
+            }
+            continue;
         }
-        if let Some(value) = s.strip_prefix("--lang=") {
-            return Some(value.to_owned());
+        if let Some(rest) = os.as_encoded_bytes().strip_prefix(b"--lang=") {
+            last = Some(std::str::from_utf8(rest).unwrap_or("").to_owned());
         }
     }
-    None
+    last
 }
 
 fn resolve_language(flag: Option<&str>) -> Language {
@@ -184,7 +192,10 @@ fn localized_command(lang: Language) -> Command {
                 arg.help(tr(lang, "Extract directly beside the archive"))
             })
             .mut_arg("to_folder", |arg| {
-                arg.help(tr(lang, "Extract into a subfolder named after the archive"))
+                arg.help(tr(
+                    lang,
+                    "Extract into a subfolder named after the archive",
+                ))
             })
             .mut_arg("output", |arg| {
                 arg.help(tr(lang, "Extract into a custom directory"))
@@ -240,7 +251,7 @@ fn format_error(lang: Language, err: &(dyn std::error::Error + 'static)) -> Stri
 }
 
 fn main() -> ExitCode {
-    let raw_args: Vec<String> = std::env::args().collect();
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
     let flag_lang = extract_lang_flag(&raw_args[1..]);
     let mut lang = resolve_language(flag_lang.as_deref());
 
@@ -479,20 +490,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_lang_flag_variants() {
+    fn extracts_lang_flag_variants_and_subcommand_precedence() {
         assert_eq!(
-            extract_lang_flag(["rustyrar", "--lang", "pt-BR", "--help"]),
+            extract_lang_flag(["--lang", "pt-BR", "--help"]),
             Some("pt-BR".to_owned())
         );
         assert_eq!(
-            extract_lang_flag(["rustyrar", "list", "a.zip", "--lang=es"]),
+            extract_lang_flag(["list", "a.zip", "--lang=es"]),
             Some("es".to_owned())
         );
         assert_eq!(
-            extract_lang_flag(["rustyrar", "list", "--", "--lang", "pt-BR"]),
-            None
+            extract_lang_flag(["--lang", "es", "list", "a.zip", "--lang", "de", "--help"]),
+            Some("de".to_owned())
         );
-        assert_eq!(extract_lang_flag(["rustyrar", "list", "a.zip"]), None);
+        assert_eq!(
+            extract_lang_flag(["--lang=es", "list", "a.zip", "--lang=de"]),
+            Some("de".to_owned())
+        );
+        assert_eq!(extract_lang_flag(["list", "--", "--lang", "pt-BR"]), None);
+        assert_eq!(extract_lang_flag(["list", "a.zip"]), None);
+
+        // Verify Clap agrees on subcommand global-flag precedence.
+        let parsed =
+            Cli::try_parse_from(["rustyrar", "--lang", "es", "list", "a.zip", "--lang", "de"])
+                .expect("valid CLI invocation");
+        assert_eq!(parsed.lang.as_deref(), Some("de"));
+    }
+
+    #[test]
+    fn preserves_non_unicode_os_arguments() {
+        #[cfg(unix)]
+        let non_utf8 = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'a', 0xff, b'.', b'z', b'i', b'p'])
+        };
+        #[cfg(windows)]
+        let non_utf8 = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[b'a' as u16, 0xD800, b'.' as u16, b'z' as u16])
+        };
+
+        let args = [
+            OsString::from("rustyrar"),
+            OsString::from("--lang"),
+            OsString::from("pt-BR"),
+            OsString::from("list"),
+            non_utf8.clone(),
+        ];
+        assert_eq!(
+            extract_lang_flag(&args[1..]),
+            Some("pt-BR".to_owned())
+        );
+
+        let matches = localized_command(Language::Pt)
+            .try_get_matches_from(args)
+            .expect("Clap accepts non-Unicode PathBuf arguments");
+        let cli = Cli::from_arg_matches(&matches).expect("Cli::from_arg_matches succeeds");
+        match cli.command {
+            Commands::List { archive, .. } => assert_eq!(archive.into_os_string(), non_utf8),
+            _ => panic!("expected Commands::List"),
+        }
     }
 
     #[test]
@@ -510,5 +567,102 @@ mod tests {
             format_error(Language::Es, &err),
             "se requiere contraseña para abrir o extraer este archivo"
         );
+    }
+
+    /// Collect every string literal passed as the key to `tr(lang, "...")` or
+    /// `trf(lang, "...", ...)` in production code and verify it exists in every
+    /// non-English translation table.
+    #[test]
+    fn every_cli_tr_call_site_is_in_translation_tables() {
+        let src = include_str!("main.rs");
+        let prod_src = src
+            .split("\n#[cfg(test)]")
+            .next()
+            .expect("production source section");
+
+        let mut keys = Vec::new();
+        let bytes = prod_src.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let call_len = if prod_src[i..].starts_with("tr(")
+                && (i == 0 || !is_ident_char(bytes[i - 1]))
+            {
+                Some(3)
+            } else if prod_src[i..].starts_with("trf(")
+                && (i == 0 || !is_ident_char(bytes[i - 1]))
+            {
+                Some(4)
+            } else {
+                None
+            };
+
+            let Some(advance) = call_len else {
+                i += 1;
+                continue;
+            };
+            i += advance;
+
+            // Advance past the first argument (`lang,`) to the key string literal.
+            let comma = prod_src[i..]
+                .find(',')
+                .unwrap_or_else(|| panic!("missing comma in tr/trf call near byte {i}"));
+            i += comma + 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            assert_eq!(
+                bytes.get(i).copied(),
+                Some(b'"'),
+                "expected string literal key in tr/trf call near: {:?}",
+                &prod_src[i..prod_src.len().min(i + 40)]
+            );
+            i += 1;
+            let mut key = String::new();
+            let mut chars = prod_src[i..].char_indices();
+            let mut closed = false;
+            while let Some((offset, ch)) = chars.next() {
+                if ch == '\\' {
+                    let (_, esc) = chars.next().expect("escaped char in string literal");
+                    key.push(match esc {
+                        '"' => '"',
+                        '\\' => '\\',
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        other => panic!("unsupported escape \\{other} in CLI key"),
+                    });
+                } else if ch == '"' {
+                    i += offset + 1;
+                    closed = true;
+                    break;
+                } else {
+                    key.push(ch);
+                }
+            }
+            assert!(closed, "unterminated string literal in tr/trf call");
+            keys.push(key);
+        }
+
+        assert!(
+            keys.len() >= 35,
+            "expected at least 35 CLI translation call sites, found {}",
+            keys.len()
+        );
+        for lang in Language::ALL {
+            if lang == Language::En {
+                continue;
+            }
+            for key in &keys {
+                assert!(
+                    i18n::has_translation(lang, key),
+                    "CLI key {key:?} is missing from {} translation table",
+                    lang.code()
+                );
+            }
+        }
+    }
+
+    fn is_ident_char(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
     }
 }
