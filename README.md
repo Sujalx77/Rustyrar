@@ -95,6 +95,37 @@ rustyrar.exe extract bundle.rar --here
 rustyrar.exe test bundle.zip
 ```
 
+## Localization (i18n)
+
+Both the native desktop GUI (`rustyrar-native`) and the CLI (`rustyrar`) share a single zero-dependency translation table in `crates/rustyrar-native/src/i18n.rs`, supporting 7 languages with automatic English (`en`) fallback:
+
+- `en` — English
+- `es` — Español
+- `tr` — Türkçe
+- `de` — Deutsch
+- `fr` — Français
+- `pt` — Português (also accepts `pt-BR` / `pt_BR.UTF-8`)
+- `ru` — Русский
+
+### CLI (`rustyrar`)
+
+Locale precedence:
+
+1. `--lang <code>` global flag (e.g. `rustyrar --lang pt-BR list bundle.zip`)
+2. Environment variables: `LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`
+3. Windows UI language (`GetUserDefaultUILanguage`)
+4. Fallback to English (`en`)
+
+### Native Desktop GUI (`rustyrar-native`)
+
+Select your language from the built-in menu; the choice is persisted in `native_settings.json` (`language`).
+
+### Adding a new language
+
+1. Add the variant to `Language`, `Language::ALL`, `code()`, `label()`, and `windows_ui_language()` in `crates/rustyrar-native/src/i18n.rs`.
+2. Add a matching `static XX: &[(&str, &str)]` table and wire it into `tr()` and `tests::tables()`.
+3. Run `cargo test -p rustyrar-cli` to verify every key and `{}` placeholder matches English.
+
 ## Workspace Layout
 
 ```text
