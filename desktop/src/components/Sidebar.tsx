@@ -186,6 +186,7 @@ function SidebarItem({
   title,
   onClick,
 }: {
+  key?: React.Key;
   collapsed: boolean;
   active: boolean;
   icon: React.ReactNode;
