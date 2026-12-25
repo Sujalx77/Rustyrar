@@ -135,6 +135,43 @@ fn setup_fonts(ctx: &egui::Context) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn setup_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    // Japanese (and other CJK) glyphs, so a Japanese interface shows no empty
+    // boxes. Latin text still uses egui's default fonts, because this font is
+    // added last in both families.
+    let candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJKjp-Regular.otf",
+        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+        "/usr/share/fonts/truetype/ipafont-gothic/ipag.ttf",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    ];
+    let mut fonts = FontDefinitions::default();
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("cjk".into(), FontData::from_owned(bytes));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("cjk".into());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push("cjk".into());
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThemeMode {
     Dark,
@@ -296,7 +333,7 @@ struct RustyRarApp {
 
 impl RustyRarApp {
     fn new(cc: &eframe::CreationContext<'_>, mode: LaunchMode) -> Self {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         setup_fonts(&cc.egui_ctx);
         let logo_tex = {
             let bytes = include_bytes!("../../../desktop/src-tauri/icons/128x128.png");
