@@ -41,10 +41,34 @@ mkdir -p "$OUT_APP/Contents/Resources"
 mkdir -p "$APPEX_DIR/Contents/MacOS"
 mkdir -p "$APPEX_DIR/Contents/Resources"
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+
 if [[ "$UNIVERSAL" -eq 1 ]]; then
   echo "==> Building rustyrar-native (universal: arm64 + x86_64)..."
   cargo build --release --manifest-path "$NATIVE_MANIFEST" --target aarch64-apple-darwin
-  cargo build --release --manifest-path "$NATIVE_MANIFEST" --target x86_64-apple-darwin
+
+  X86_EXTRA_RUSTFLAGS=""
+  TMP_ASM_DIR=""
+  if [[ "$ARCH" != "x86_64" ]]; then
+    # libzstd-rs-sys's build.rs checks host target_arch instead of CARGO_CFG_TARGET_ARCH,
+    # so huf_decompress_amd64.S is skipped when cross-compiling x86_64 on arm64.
+    CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+    HUF_ASM="$(find "$CARGO_HOME_DIR/registry/src" -path "*/libzstd-rs-sys-*/lib/decompress/huf_decompress_amd64.S" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$HUF_ASM" ]]; then
+      TMP_ASM_DIR="$(mktemp -d)"
+      clang -arch x86_64 -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -c "$HUF_ASM" -o "$TMP_ASM_DIR/huf_decompress_amd64.o"
+      X86_EXTRA_RUSTFLAGS="-C link-arg=$TMP_ASM_DIR/huf_decompress_amd64.o"
+    fi
+  fi
+
+  if [[ -n "$X86_EXTRA_RUSTFLAGS" ]]; then
+    RUSTFLAGS="${RUSTFLAGS:-} $X86_EXTRA_RUSTFLAGS" \
+      cargo build --release --manifest-path "$NATIVE_MANIFEST" --target x86_64-apple-darwin
+  else
+    cargo build --release --manifest-path "$NATIVE_MANIFEST" --target x86_64-apple-darwin
+  fi
+  [[ -n "$TMP_ASM_DIR" ]] && rm -rf "$TMP_ASM_DIR"
+
   lipo -create \
     "$REPO_ROOT/crates/rustyrar-native/target/aarch64-apple-darwin/release/rustyrar-desktop" \
     "$REPO_ROOT/crates/rustyrar-native/target/x86_64-apple-darwin/release/rustyrar-desktop" \

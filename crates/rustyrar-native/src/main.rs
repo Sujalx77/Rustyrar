@@ -1971,7 +1971,7 @@ impl RustyRarApp {
                                 let is_sel = self.selected.contains(&row.full_path);
                                 let bg = if is_sel {
                                     Some(sel_fill)
-                                } else if resp.hovered() {
+                                } else if idx % 2 == 1 || resp.hovered() {
                                     Some(stripe_fill)
                                 } else {
                                     None

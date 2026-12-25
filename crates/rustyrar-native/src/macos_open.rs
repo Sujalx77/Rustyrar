@@ -1,18 +1,18 @@
 //! macOS Finder "open document" and custom URL scheme (`rustyrar://`) handling.
 //!
-//! winit 0.30 does not register an `NSApplicationDelegate` and does not pass
-//! `application:openURLs:` to the app. We install our own delegate and queue
-//! both `file://` opens and `rustyrar://` actions from the Finder Sync Extension.
-//! `update()` drains the queue and executes them on the main UI thread.
+//! winit 0.30 registers its own `NSApplicationDelegate` and panics if that
+//! delegate is replaced. So we attach `application:openURLs:` directly onto
+//! winit's existing delegate class instead of calling `setDelegate`.
+//! `update()` drains the queue and executes pending actions on the UI thread.
 
 use rustyrar_core::ExtractTarget;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSApplicationDelegate};
+use objc2::ffi::{class_replaceMethod, object_getClass};
+use objc2::runtime::{AnyObject, Imp, Sel};
+use objc2::{sel, MainThreadMarker};
+use objc2_app_kit::NSApplication;
 use objc2_foundation::{NSArray, NSURL};
 
 pub enum MacOsAction {
@@ -119,60 +119,58 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "RustyRarOpenDelegate"]
-    #[ivars = ()]
-    struct OpenDelegate;
-
-    unsafe impl NSObjectProtocol for OpenDelegate {}
-
-    unsafe impl NSApplicationDelegate for OpenDelegate {
-        #[unsafe(method(application:openURLs:))]
-        fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
-            let mut collected: Vec<MacOsAction> = Vec::new();
-            for url in urls.iter() {
-                if url.isFileURL() {
-                    if let Some(path) = url.path() {
-                        collected.push(MacOsAction::OpenArchive(PathBuf::from(path.to_string())));
-                    }
-                } else if let Some(abs) = url.absoluteString() {
-                    let s = abs.to_string();
-                    if let Some(action) = parse_custom_url(&s) {
-                        collected.push(action);
-                    }
-                }
+extern "C" fn application_open_urls(
+    _this: *mut AnyObject,
+    _cmd: Sel,
+    _application: *mut NSApplication,
+    urls: *mut NSArray<NSURL>,
+) {
+    if urls.is_null() {
+        return;
+    }
+    let urls = unsafe { &*urls };
+    let mut collected: Vec<MacOsAction> = Vec::new();
+    for url in urls.iter() {
+        if url.isFileURL() {
+            if let Some(path) = url.path() {
+                collected.push(MacOsAction::OpenArchive(PathBuf::from(path.to_string())));
             }
-            if collected.is_empty() {
-                return;
+        } else if let Some(abs) = url.absoluteString() {
+            let s = abs.to_string();
+            if let Some(action) = parse_custom_url(&s) {
+                collected.push(action);
             }
-            let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-            guard.extend(collected);
         }
     }
-);
-
-impl OpenDelegate {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
-        unsafe { msg_send![super(this), init] }
+    if collected.is_empty() {
+        return;
     }
+    let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    guard.extend(collected);
 }
 
-/// Installs the delegate once. Call on the main thread after the event loop
-/// exists (inside the eframe app creator).
+/// Hooks `application:openURLs:` onto winit's existing `NSApplicationDelegate`
+/// class without replacing the delegate instance.
 pub fn install() {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    INSTALLED.get_or_init(|| {
-        let app = NSApplication::sharedApplication(mtm);
-        let delegate = OpenDelegate::new(mtm);
-        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        // The application keeps a weak reference to its delegate, so we must
-        // hold it for the life of the process.
-        std::mem::forget(delegate);
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(delegate) = app.delegate() else {
+        return;
+    };
+    INSTALLED.get_or_init(|| unsafe {
+        let delegate_ptr = objc2::runtime::ProtocolObject::as_ref(&*delegate)
+            as *const _ as *const AnyObject;
+        let cls = object_getClass(delegate_ptr) as *mut objc2::runtime::AnyClass;
+        if cls.is_null() {
+            return;
+        }
+        let imp: Imp = std::mem::transmute(
+            application_open_urls
+                as extern "C" fn(*mut AnyObject, Sel, *mut NSApplication, *mut NSArray<NSURL>),
+        );
+        class_replaceMethod(cls, sel!(application:openURLs:), imp, c"v@:@@".as_ptr());
     });
 }
