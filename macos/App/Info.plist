@@ -22,6 +22,27 @@
 	<string>0.3.9</string>
 	<key>CFBundleVersion</key>
 	<string>0.3.9</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Archive</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>zip</string>
+				<string>rar</string>
+				<string>7z</string>
+				<string>tar</string>
+				<string>gz</string>
+				<string>tgz</string>
+				<string>zst</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>

@@ -249,12 +249,16 @@ fn parse_launch_mode() -> LaunchMode {
             return LaunchMode::AddToArchive { inputs };
         }
     }
-    let p = PathBuf::from(&args[0]);
-    if p.exists() {
-        LaunchMode::Normal(Some(p))
-    } else {
-        LaunchMode::Normal(None)
+    for a in &args {
+        if a.as_encoded_bytes().starts_with(b"-") {
+            continue;
+        }
+        let p = PathBuf::from(a);
+        if p.exists() {
+            return LaunchMode::Normal(Some(p));
+        }
     }
+    LaunchMode::Normal(None)
 }
 
 /// Explorer sends the selected paths after `%*`. Some Windows builds send one path
