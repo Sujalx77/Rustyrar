@@ -11,6 +11,18 @@ OUT_APP="$REPO_ROOT/crates/rustyrar-native/target/release/RustyRAR.app"
 APPEX_NAME="RustyRARFinderSync"
 APPEX_DIR="$OUT_APP/Contents/PlugIns/$APPEX_NAME.appex"
 
+UNIVERSAL=0
+for arg in "$@"; do
+  case "$arg" in
+    --universal) UNIVERSAL=1 ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      echo "Usage: $0 [--universal]" >&2
+      exit 1
+      ;;
+  esac
+done
+
 ARCH="$(uname -m)"
 VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$NATIVE_MANIFEST" | head -n 1)"
 if [[ -z "$VERSION" ]]; then
@@ -22,9 +34,6 @@ if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
   exit 1
 fi
 
-echo "==> Building rustyrar-native (release)..."
-cargo build --release --manifest-path "$NATIVE_MANIFEST"
-
 echo "==> Assembling $OUT_APP..."
 rm -rf "$OUT_APP"
 mkdir -p "$OUT_APP/Contents/MacOS"
@@ -32,7 +41,19 @@ mkdir -p "$OUT_APP/Contents/Resources"
 mkdir -p "$APPEX_DIR/Contents/MacOS"
 mkdir -p "$APPEX_DIR/Contents/Resources"
 
-cp "$NATIVE_BIN" "$OUT_APP/Contents/MacOS/rustyrar-desktop"
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  echo "==> Building rustyrar-native (universal: arm64 + x86_64)..."
+  cargo build --release --manifest-path "$NATIVE_MANIFEST" --target aarch64-apple-darwin
+  cargo build --release --manifest-path "$NATIVE_MANIFEST" --target x86_64-apple-darwin
+  lipo -create \
+    "$REPO_ROOT/crates/rustyrar-native/target/aarch64-apple-darwin/release/rustyrar-desktop" \
+    "$REPO_ROOT/crates/rustyrar-native/target/x86_64-apple-darwin/release/rustyrar-desktop" \
+    -output "$OUT_APP/Contents/MacOS/rustyrar-desktop"
+else
+  echo "==> Building rustyrar-native (release, $ARCH)..."
+  cargo build --release --manifest-path "$NATIVE_MANIFEST"
+  cp "$NATIVE_BIN" "$OUT_APP/Contents/MacOS/rustyrar-desktop"
+fi
 chmod +x "$OUT_APP/Contents/MacOS/rustyrar-desktop"
 sed "s/__VERSION__/$VERSION/g" "$SCRIPT_DIR/App/Info.plist" > "$OUT_APP/Contents/Info.plist"
 
@@ -51,19 +72,42 @@ fi
 cp "$REPO_ROOT/desktop/src-tauri/icons/32x32.png" "$APPEX_DIR/Contents/Resources/MenuIcon.png"
 sed "s/__VERSION__/$VERSION/g" "$SCRIPT_DIR/FinderSync/Info.plist" > "$APPEX_DIR/Contents/Info.plist"
 
-echo "==> Compiling Finder Sync Extension ($ARCH)..."
 SDK_PATH="$(xcrun --show-sdk-path)"
-swiftc \
-  -O \
-  -target "$ARCH-apple-macos13.0" \
-  -sdk "$SDK_PATH" \
-  -module-name "$APPEX_NAME" \
-  -application-extension \
-  -framework Cocoa \
-  -framework FinderSync \
-  -Xlinker -e -Xlinker _NSExtensionMain \
-  "$SCRIPT_DIR/FinderSync/FinderSync.swift" \
-  -o "$APPEX_DIR/Contents/MacOS/$APPEX_NAME"
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  echo "==> Compiling Finder Sync Extension (universal: arm64 + x86_64)..."
+  TMP_APPEX_DIR="$(mktemp -d)"
+  for slice in arm64 x86_64; do
+    swiftc \
+      -O \
+      -target "$slice-apple-macos13.0" \
+      -sdk "$SDK_PATH" \
+      -module-name "$APPEX_NAME" \
+      -application-extension \
+      -framework Cocoa \
+      -framework FinderSync \
+      -Xlinker -e -Xlinker _NSExtensionMain \
+      "$SCRIPT_DIR/FinderSync/FinderSync.swift" \
+      -o "$TMP_APPEX_DIR/$APPEX_NAME-$slice"
+  done
+  lipo -create \
+    "$TMP_APPEX_DIR/$APPEX_NAME-arm64" \
+    "$TMP_APPEX_DIR/$APPEX_NAME-x86_64" \
+    -output "$APPEX_DIR/Contents/MacOS/$APPEX_NAME"
+  rm -rf "$TMP_APPEX_DIR"
+else
+  echo "==> Compiling Finder Sync Extension ($ARCH)..."
+  swiftc \
+    -O \
+    -target "$ARCH-apple-macos13.0" \
+    -sdk "$SDK_PATH" \
+    -module-name "$APPEX_NAME" \
+    -application-extension \
+    -framework Cocoa \
+    -framework FinderSync \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    "$SCRIPT_DIR/FinderSync/FinderSync.swift" \
+    -o "$APPEX_DIR/Contents/MacOS/$APPEX_NAME"
+fi
 
 echo "==> Ad-hoc signing extension and app bundle..."
 codesign --force --sign - \
