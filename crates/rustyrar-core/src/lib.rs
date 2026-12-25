@@ -5,6 +5,7 @@ pub mod ops;
 pub mod preview;
 pub mod progress;
 pub mod security;
+pub mod volume;
 
 use thiserror::Error;
 
@@ -19,6 +20,11 @@ pub use ops::{
 };
 pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
 pub use security::{normalize_archive_entry_path, sanitize_extract_path};
+pub use volume::{
+    MIN_VOLUME_SIZE, MultiVolumeReader, MultiVolumeWriter, VolumeKind, VolumeSet,
+    format_volume_size, parse_volume_size, resolve_volume_set, strip_split_output_suffix,
+    strip_volume_suffix,
+};
 
 #[derive(Debug, Error)]
 pub enum RustyRarError {

@@ -162,6 +162,31 @@ enum ThemeMode {
     Light,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SplitPreset {
+    None,
+    Mb10,
+    Mb100,
+    Mb700,
+    Gb2,
+    Gb4,
+    Custom,
+}
+
+impl SplitPreset {
+    fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::None => i18n::tr(lang, "Single file"),
+            Self::Mb10 => "10 MB",
+            Self::Mb100 => "100 MB",
+            Self::Mb700 => "700 MB (CD)",
+            Self::Gb2 => "2 GB",
+            Self::Gb4 => "4 GB (FAT32)",
+            Self::Custom => i18n::tr(lang, "Custom"),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum LaunchMode {
     Normal(Option<PathBuf>),
@@ -174,6 +199,7 @@ enum LaunchMode {
         inputs: Vec<PathBuf>,
         /// Deletes the source files after the new archive is written.
         delete_source: bool,
+        volume_size: Option<u64>,
     },
     QuickTest {
         archive: PathBuf,
@@ -212,13 +238,23 @@ fn parse_launch_mode() -> LaunchMode {
     }
     if args[0].eq_ignore_ascii_case(std::ffi::OsStr::new("create")) {
         let mut delete_source = false;
+        let mut volume_size = None;
         let mut paths: Vec<PathBuf> = Vec::new();
-        for a in &args[1..] {
+        let mut idx = 1usize;
+        while idx < args.len() {
+            let a = &args[idx];
+            let lossy = a.to_string_lossy();
             if a == "--delete" {
                 delete_source = true;
-            } else if !a.as_encoded_bytes().starts_with(b"--") {
+            } else if (a == "--split" || a == "-v") && idx + 1 < args.len() {
+                idx += 1;
+                volume_size = rustyrar_core::parse_volume_size(&args[idx].to_string_lossy()).ok();
+            } else if let Some(val) = lossy.strip_prefix("--split=") {
+                volume_size = rustyrar_core::parse_volume_size(val).ok();
+            } else if !a.as_encoded_bytes().starts_with(b"-") {
                 paths.push(PathBuf::from(a));
             }
+            idx += 1;
         }
         if paths.len() >= 2 {
             let mut paths = merge_split_paths(paths);
@@ -227,6 +263,7 @@ fn parse_launch_mode() -> LaunchMode {
                 output,
                 inputs: paths,
                 delete_source,
+                volume_size,
             };
         }
     }
@@ -387,6 +424,8 @@ struct RustyRarApp {
     create_format: ArchiveFormat,
     create_level: CompressionLevel,
     create_password: String,
+    create_split_preset: SplitPreset,
+    create_split_custom: String,
 
     // Settings modal
     show_settings: bool,
@@ -449,6 +488,8 @@ impl RustyRarApp {
             create_format: ArchiveFormat::Zip,
             create_level: CompressionLevel::Normal,
             create_password: String::new(),
+            create_split_preset: SplitPreset::None,
+            create_split_custom: "50M".to_owned(),
             show_settings: false,
             rar_exe_path: saved_rar,
             #[cfg(windows)]
@@ -490,6 +531,7 @@ impl RustyRarApp {
                 output,
                 inputs,
                 delete_source,
+                volume_size,
             } => {
                 // The output extension decides the format, so "file.7z" makes a 7z archive.
                 let format = rustyrar_core::detect_by_extension(&output)
@@ -500,6 +542,7 @@ impl RustyRarApp {
                     format,
                     CompressionLevel::Normal,
                     None,
+                    volume_size,
                     delete_source,
                 );
             }
@@ -865,12 +908,27 @@ impl RustyRarApp {
         None
     }
 
+    fn resolved_create_volume_size(&self) -> Result<Option<u64>, String> {
+        match self.create_split_preset {
+            SplitPreset::None => Ok(None),
+            SplitPreset::Mb10 => Ok(Some(10 * 1024 * 1024)),
+            SplitPreset::Mb100 => Ok(Some(100 * 1024 * 1024)),
+            SplitPreset::Mb700 => Ok(Some(700 * 1024 * 1024)),
+            SplitPreset::Gb2 => Ok(Some(2 * 1024 * 1024 * 1024)),
+            SplitPreset::Gb4 => Ok(Some(4 * 1024 * 1024 * 1024)),
+            SplitPreset::Custom => rustyrar_core::parse_volume_size(&self.create_split_custom)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     fn create_rar_external(
         rar_exe: &std::path::Path,
         inputs: &[PathBuf],
         output_path: &std::path::Path,
         level: CompressionLevel,
         password: Option<&str>,
+        volume_size: Option<u64>,
     ) -> Result<OperationSummary, String> {
         let started = std::time::Instant::now();
         let m_flag = match level {
@@ -881,6 +939,9 @@ impl RustyRarApp {
         };
         let mut cmd = std::process::Command::new(rar_exe);
         cmd.args(["a", "-r", "-ep1", "-y", m_flag]);
+        if let Some(vol_bytes) = volume_size {
+            cmd.arg(format!("-v{vol_bytes}b"));
+        }
         if let Some(pw) = password.filter(|s| !s.is_empty()) {
             cmd.arg(format!("-p{pw}"));
         }
@@ -910,16 +971,47 @@ impl RustyRarApp {
                 detail.lines().last().unwrap_or("unknown error")
             ));
         }
-        let bytes = std::fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
+        // When `-v` is passed, WinRAR creates `<stem>.part1.rar` (or `.part01.rar`, `.part001.rar`).
+        let resolved_out = if volume_size.is_some() && !output_path.is_file() {
+            let parent = output_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let stem = output_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("archive");
+            [
+                format!("{stem}.part1.rar"),
+                format!("{stem}.part01.rar"),
+                format!("{stem}.part001.rar"),
+                format!("{stem}.part0001.rar"),
+            ]
+            .into_iter()
+            .map(|n| parent.join(n))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| output_path.to_path_buf())
+        } else {
+            output_path.to_path_buf()
+        };
+        let (final_path, bytes, volume_count) = match rustyrar_core::resolve_volume_set(&resolved_out) {
+            Ok(set) => (set.first_volume, set.total_size, set.volumes.len()),
+            Err(_) => (
+                resolved_out.clone(),
+                std::fs::metadata(&resolved_out).map(|m| m.len()).unwrap_or(0),
+                1,
+            ),
+        };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let secs = (elapsed_ms as f64 / 1000.0).max(0.001);
         Ok(OperationSummary {
-            output_path: output_path.to_path_buf(),
+            output_path: final_path,
             format: ArchiveFormat::Rar,
             files_processed: inputs.len() as u64,
             bytes_processed: bytes,
             elapsed_ms,
             average_speed_mb_s: (bytes as f64 / (1024.0 * 1024.0)) / secs,
+            volume_count,
         })
     }
 
@@ -930,6 +1022,7 @@ impl RustyRarApp {
         format: ArchiveFormat,
         level: CompressionLevel,
         password: Option<String>,
+        volume_size: Option<u64>,
         delete_source: bool,
     ) {
         let to_delete = delete_source.then(|| inputs.clone());
@@ -966,6 +1059,7 @@ impl RustyRarApp {
                         &output_path,
                         level,
                         password.as_deref(),
+                        volume_size,
                     ),
                     _ => Err("External Rar.exe not configured. Set its path in Settings.".to_owned()),
                 }
@@ -978,6 +1072,7 @@ impl RustyRarApp {
                     level,
                     password,
                     threads: 0,
+                    volume_size,
                 };
                 create_archive(&opts, &tracker, &cancel).map_err(|e| e.to_string())
             };
@@ -1128,17 +1223,28 @@ impl RustyRarApp {
                     self.handle_op_error(e, retry);
                 }
                 OpResult::Create(Ok(sum)) => {
-                    self.toast = Some(i18n::trf(
-                        self.language,
-                        "Created {} ({})",
-                        &[
-                            &sum.output_path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy(),
-                            &fmt_bytes(sum.bytes_processed),
-                        ],
-                    ));
+                    let out_name = sum
+                        .output_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    self.toast = Some(if sum.volume_count > 1 {
+                        i18n::trf(
+                            self.language,
+                            "Created {} ({}, {} volumes)",
+                            &[
+                                &out_name,
+                                &fmt_bytes(sum.bytes_processed),
+                                &sum.volume_count.to_string(),
+                            ],
+                        )
+                    } else {
+                        i18n::trf(
+                            self.language,
+                            "Created {} ({})",
+                            &[&out_name, &fmt_bytes(sum.bytes_processed)],
+                        )
+                    });
                     self.show_create = false;
                     self.open_archive(sum.output_path);
                 }
@@ -2170,6 +2276,43 @@ impl RustyRarApp {
                         ui.selectable_value(&mut self.create_level, CompressionLevel::Normal, i18n::tr(self.language, "Normal"));
                         ui.selectable_value(&mut self.create_level, CompressionLevel::Maximum, i18n::tr(self.language, "Max"));
                     });
+                    ui.horizontal(|ui| {
+                        ui.label(i18n::tr(self.language, "Split to volumes:"));
+                        egui::ComboBox::from_id_salt("create_split_preset")
+                            .selected_text(self.create_split_preset.label(self.language))
+                            .show_ui(ui, |ui| {
+                                for preset in [
+                                    SplitPreset::None,
+                                    SplitPreset::Mb10,
+                                    SplitPreset::Mb100,
+                                    SplitPreset::Mb700,
+                                    SplitPreset::Gb2,
+                                    SplitPreset::Gb4,
+                                    SplitPreset::Custom,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.create_split_preset,
+                                        preset,
+                                        preset.label(self.language),
+                                    );
+                                }
+                            });
+                        if self.create_split_preset == SplitPreset::Custom {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.create_split_custom)
+                                    .desired_width(100.0)
+                                    .hint_text("100M / 1.5G"),
+                            );
+                        }
+                    });
+                    let split_res = self.resolved_create_volume_size();
+                    if let Err(err) = &split_res {
+                        ui.label(
+                            RichText::new(err)
+                                .small()
+                                .color(Color32::from_rgb(245, 158, 11)),
+                        );
+                    }
                     if self.create_format.supports_encryption() || self.create_format == ArchiveFormat::Rar {
                         ui.horizontal(|ui| {
                             ui.label(i18n::tr(self.language, "Password (optional):"));
@@ -2183,6 +2326,7 @@ impl RustyRarApp {
                     ui.add_space(12.0);
                     let can_go = !self.create_inputs.is_empty()
                         && !busy
+                        && split_res.is_ok()
                         && (self.create_format != ArchiveFormat::Rar || rar_ready);
                     if ui
                         .add_enabled(
@@ -2192,26 +2336,29 @@ impl RustyRarApp {
                         )
                         .clicked()
                     {
-                        let ext = self.create_format.extension();
-                        let stem = self
-                            .create_inputs
-                            .first()
-                            .and_then(|p| p.file_stem())
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "archive".into());
-                        let default_name = format!("{stem}.{ext}");
-                        if let Some(out) = dialogs::save_archive_dialog(self.language, &default_name, ext) {
-                            let pw = (!self.create_password.is_empty())
-                                .then(|| self.create_password.clone());
-                            let inputs = self.create_inputs.clone();
-                            self.start_create_direct(
-                                inputs,
-                                out,
-                                self.create_format,
-                                self.create_level,
-                                pw,
-                                false,
-                            );
+                        if let Ok(volume_size) = split_res {
+                            let ext = self.create_format.extension();
+                            let stem = self
+                                .create_inputs
+                                .first()
+                                .and_then(|p| p.file_stem())
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "archive".into());
+                            let default_name = format!("{stem}.{ext}");
+                            if let Some(out) = dialogs::save_archive_dialog(self.language, &default_name, ext) {
+                                let pw = (!self.create_password.is_empty())
+                                    .then(|| self.create_password.clone());
+                                let inputs = self.create_inputs.clone();
+                                self.start_create_direct(
+                                    inputs,
+                                    out,
+                                    self.create_format,
+                                    self.create_level,
+                                    pw,
+                                    volume_size,
+                                    false,
+                                );
+                            }
                         }
                     }
                 });

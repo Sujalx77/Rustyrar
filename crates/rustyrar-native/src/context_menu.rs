@@ -11,7 +11,9 @@ pub struct ContextMenuStatus {
 
 /// Archive extensions that get "Open with..." and the archive verbs in the
 /// "RustyRAR" submenu. They are also the types the app offers to open.
-const ARCHIVE_EXTS: [&str; 7] = [".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".zst"];
+const ARCHIVE_EXTS: [&str; 9] = [
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".zst", ".001", ".r00",
+];
 
 /// Key name and menu label of the submenu. The label is the same in every language.
 const MENU_LABEL: &str = "RustyRAR";

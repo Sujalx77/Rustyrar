@@ -32,6 +32,7 @@ export interface ArchiveListing {
   format: ArchiveFormat;
   formatLabel: string;
   archiveSize: number;
+  volumeCount?: number;
   totalUncompressed: number;
   totalCompressed: number;
   entryCount: number;
@@ -60,6 +61,7 @@ export interface CreateOptions {
   level: CompressionLevel;
   password: string | null;
   threads: number;
+  volumeSize?: number | null;
 }
 
 export interface ProgressEvent {
@@ -88,6 +90,7 @@ export interface OperationSummary {
   bytesProcessed: number;
   elapsedMs: number;
   averageSpeedMbS: number;
+  volumeCount?: number;
 }
 
 export interface TestSummary {

@@ -9,8 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::model::{ArchiveEntry, ArchiveListing, ArchiveFormat};
+use crate::model::{ArchiveEntry, ArchiveFormat, ArchiveListing};
 use crate::security::normalize_archive_entry_path;
+use crate::volume::VolumeSet;
 use crate::RustyRarError;
 
 /// Source item collected from disk for archiving.
@@ -145,7 +146,17 @@ pub fn build_listing(
     format: ArchiveFormat,
     entries: Vec<ArchiveEntry>,
 ) -> Result<ArchiveListing, RustyRarError> {
-    let archive_size = fs::metadata(archive_path)?.len();
+    let vol_set = crate::volume::resolve_volume_set(archive_path)?;
+    build_listing_from_volumes(&vol_set, format, entries)
+}
+
+pub fn build_listing_from_volumes(
+    vol_set: &VolumeSet,
+    format: ArchiveFormat,
+    entries: Vec<ArchiveEntry>,
+) -> Result<ArchiveListing, RustyRarError> {
+    let archive_size = vol_set.total_size;
+    let volume_count = vol_set.volume_count();
     let mut total_uncompressed = 0u64;
     let mut total_compressed = 0u64;
     let mut folder_count = 0usize;
@@ -168,12 +179,18 @@ pub fn build_listing(
     }
 
     let entry_count = entries.len().saturating_sub(folder_count);
+    let format_label = if volume_count > 1 {
+        format!("{} • {} vol", format.label(), volume_count)
+    } else {
+        format.label().to_owned()
+    };
 
     Ok(ArchiveListing {
-        archive_path: archive_path.to_path_buf(),
+        archive_path: vol_set.first_volume.clone(),
         format,
-        format_label: format.label().to_owned(),
+        format_label,
         archive_size,
+        volume_count,
         total_uncompressed,
         total_compressed,
         entry_count,

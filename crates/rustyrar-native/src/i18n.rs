@@ -15,10 +15,11 @@ pub enum Language {
     ZhHant,
     ZhHans,
     Ja,
+    Id,
 }
 
 impl Language {
-    pub const ALL: [Language; 10] = [
+    pub const ALL: [Language; 11] = [
         Language::En,
         Language::Es,
         Language::Tr,
@@ -29,6 +30,7 @@ impl Language {
         Language::ZhHant,
         Language::ZhHans,
         Language::Ja,
+        Language::Id,
     ];
 
     /// Stable code stored in `native_settings.json`.
@@ -44,6 +46,7 @@ impl Language {
             Language::ZhHant => "zh-hant",
             Language::ZhHans => "zh-hans",
             Language::Ja => "ja",
+            Language::Id => "id",
         }
     }
 
@@ -60,6 +63,7 @@ impl Language {
             Language::ZhHant => "繁體中文",
             Language::ZhHans => "简体中文",
             Language::Ja => "日本語",
+            Language::Id => "Bahasa Indonesia",
         }
     }
 
@@ -80,6 +84,9 @@ impl Language {
             return Some(Language::ZhHans);
         }
         let base = code.split('-').next().unwrap_or("");
+        if base == "in" {
+            return Some(Language::Id);
+        }
         Self::ALL.into_iter().find(|l| l.code() == base)
     }
 
@@ -161,6 +168,7 @@ fn windows_ui_language() -> Option<&'static str> {
         0x16 => "pt",
         0x19 => "ru",
         0x11 => "ja",
+        0x21 => "id",
         _ => "en",
     })
 }
@@ -181,6 +189,7 @@ pub fn tr<'a>(lang: Language, key: &'a str) -> &'a str {
         Language::ZhHant => ZH_HANT,
         Language::ZhHans => ZH_HANS,
         Language::Ja => JA,
+        Language::Id => ID,
     };
     match table.iter().find(|(en, _)| *en == key) {
         Some((_, translated)) => translated,
@@ -336,6 +345,9 @@ static ES: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "Contraseña incorrecta. Inténtalo de nuevo."),
     ("Show password", "Mostrar contraseña"),
     ("OK", "Aceptar"),
+    ("Split to volumes:", "Dividir en volúmenes:"),
+    ("Single file", "Archivo único"),
+    ("Created {} ({}, {} volumes)", "Creado {} ({}, {} volúmenes)"),
 ];
 
 static TR: &[(&str, &str)] = &[
@@ -471,6 +483,9 @@ static TR: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "Parola yanlış. Tekrar deneyin."),
     ("Show password", "Parolayı göster"),
     ("OK", "Tamam"),
+    ("Split to volumes:", "Bölümlere ayır:"),
+    ("Single file", "Tek dosya"),
+    ("Created {} ({}, {} volumes)", "{} oluşturuldu ({}, {} bölüm)"),
 ];
 
 static DE: &[(&str, &str)] = &[
@@ -606,6 +621,9 @@ static DE: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "Falsches Passwort. Bitte erneut versuchen."),
     ("Show password", "Passwort anzeigen"),
     ("OK", "OK"),
+    ("Split to volumes:", "In Teilarchive teilen:"),
+    ("Single file", "Einzeldatei"),
+    ("Created {} ({}, {} volumes)", "{} erstellt ({}, {} Teile)"),
 ];
 
 static FR: &[(&str, &str)] = &[
@@ -741,6 +759,9 @@ static FR: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "Mot de passe incorrect. Réessayez."),
     ("Show password", "Afficher le mot de passe"),
     ("OK", "OK"),
+    ("Split to volumes:", "Diviser en volumes :"),
+    ("Single file", "Fichier unique"),
+    ("Created {} ({}, {} volumes)", "{} créé ({}, {} volumes)"),
 ];
 
 static PT: &[(&str, &str)] = &[
@@ -876,6 +897,9 @@ static PT: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "Senha incorreta. Tente novamente."),
     ("Show password", "Mostrar senha"),
     ("OK", "OK"),
+    ("Split to volumes:", "Dividir em volumes:"),
+    ("Single file", "Arquivo único"),
+    ("Created {} ({}, {} volumes)", "{} criado ({}, {} volumes)"),
 ];
 
 static RU: &[(&str, &str)] = &[
@@ -1011,6 +1035,9 @@ static RU: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "Неверный пароль. Попробуйте ещё раз."),
     ("Show password", "Показать пароль"),
     ("OK", "ОК"),
+    ("Split to volumes:", "Разделить на тома:"),
+    ("Single file", "Один файл"),
+    ("Created {} ({}, {} volumes)", "Создан {} ({}, {} томов)"),
 ];
 
 static ZH_HANT: &[(&str, &str)] = &[
@@ -1146,6 +1173,9 @@ static ZH_HANT: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "密碼錯誤，請重試。"),
     ("Show password", "顯示密碼"),
     ("OK", "確定"),
+    ("Split to volumes:", "分割磁碟區："),
+    ("Single file", "單一檔案"),
+    ("Created {} ({}, {} volumes)", "已建立 {}（{}，{} 個分割檔）"),
 ];
 
 static ZH_HANS: &[(&str, &str)] = &[
@@ -1281,6 +1311,9 @@ static ZH_HANS: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "密码错误，请重试。"),
     ("Show password", "显示密码"),
     ("OK", "确定"),
+    ("Split to volumes:", "分卷大小："),
+    ("Single file", "单个文件"),
+    ("Created {} ({}, {} volumes)", "已创建 {}（{}，{} 个分卷）"),
 ];
 
 static JA: &[(&str, &str)] = &[
@@ -1416,6 +1449,147 @@ static JA: &[(&str, &str)] = &[
     ("Incorrect password. Try again.", "パスワードが違います。もう一度入力してください。"),
     ("Show password", "パスワードを表示"),
     ("OK", "OK"),
+    ("Split to volumes:", "ボリューム分割:"),
+    ("Single file", "単一ファイル"),
+    ("Created {} ({}, {} volumes)", "{} を作成しました（{}、{} ボリューム）"),
+];
+
+static ID: &[(&str, &str)] = &[
+    ("File", "Berkas"),
+    ("Commands", "Perintah"),
+    ("Tools", "Alat"),
+    ("Options", "Opsi"),
+    ("Help", "Bantuan"),
+    ("Open Archive...", "Buka Arsip..."),
+    ("Create Archive...", "Buat Arsip..."),
+    ("Exit", "Keluar"),
+    ("Extract Here", "Ekstrak di Sini"),
+    ("Extract to Folder", "Ekstrak ke Folder"),
+    ("Smart Extract (BandiZip-style)", "Ekstrak Cerdas (gaya BandiZip)"),
+    ("Extract To...", "Ekstrak ke..."),
+    ("Test Archive", "Uji Arsip"),
+    ("Compress to 7Z", "Kompres ke 7Z"),
+    ("Add to Archive...", "Tambahkan ke Arsip..."),
+    ("Compress to RAR", "Kompres ke RAR"),
+    ("Compress and delete original", "Kompres dan hapus berkas asli"),
+    ("RustyRAR — Testing", "RustyRAR — Menguji"),
+    ("Clear Current View", "Bersihkan Tampilan"),
+    ("Settings...", "Setelan..."),
+    ("Light Theme (Classic WinRAR)", "Tema Terang (WinRAR Klasik)"),
+    ("Dark Theme", "Tema Gelap"),
+    ("GitHub Repository", "Repositori GitHub"),
+    ("Add", "Tambah"),
+    ("Open", "Buka"),
+    ("Extract To", "Ekstrak ke"),
+    ("Smart", "Cerdas"),
+    ("Test", "Uji"),
+    ("Find", "Cari"),
+    ("Info", "Info"),
+    ("Settings", "Setelan"),
+    ("Settings*", "Setelan*"),
+    ("Here (single root item)", "Di sini (satu item akar)"),
+    ("New subfolder (multiple items)", "Subfolder baru (banyak item)"),
+    ("Custom", "Khusus"),
+    ("Smart Extract → {}", "Ekstrak Cerdas → {}"),
+    ("Type in the Filter box on the right to search entries.", "Ketik di kotak Filter di sebelah kanan untuk mencari entri."),
+    ("Drop an archive here or click Open...", "Letakkan arsip di sini atau klik Buka..."),
+    ("Filter entries...", "Filter entri..."),
+    ("Total {} folders and {} files  •  {} unpacked ({} packed, {})", "Total {} folder dan {} berkas  •  {} terbuka ({} terkemas, {})"),
+    ("RustyRAR v{} by Sujalx7", "RustyRAR v{} oleh Sujalx7"),
+    ("RustyRAR v{}  •  ZIP / RAR / 7Z / TAR / ZST  •  Zero WebView2", "RustyRAR v{}  •  ZIP / RAR / 7Z / TAR / ZST  •  Tanpa WebView2"),
+    ("Made by Sujal🌸", "Dibuat oleh Sujal🌸"),
+    ("Name", "Nama"),
+    ("Size", "Ukuran"),
+    ("Type", "Jenis"),
+    ("Packed", "Terkemas"),
+    ("Ratio", "Rasio"),
+    ("Modified", "Diubah"),
+    ("Method", "Metode"),
+    ("File folder", "Folder"),
+    ("{} File", "Berkas {}"),
+    ("Drop an archive here to open", "Letakkan arsip di sini untuk membuka"),
+    ("Supports ZIP, RAR (extract), 7Z, TAR, TAR.GZ, TAR.ZST, GZ, and ZST", "Mendukung ZIP, RAR (ekstrak), 7Z, TAR, TAR.GZ, TAR.ZST, GZ, dan ZST"),
+    ("Open Archive", "Buka Arsip"),
+    ("Create Archive", "Buat Arsip"),
+    ("Add Files", "Tambah Berkas"),
+    ("Add Folder", "Tambah Folder"),
+    ("Clear", "Bersihkan"),
+    ("No files or folders selected.", "Belum ada berkas atau folder yang dipilih."),
+    ("Format:", "Format:"),
+    ("Using external Rar.exe: {}", "Menggunakan Rar.exe eksternal: {}"),
+    ("Creating .rar requires WinRAR's external Rar.exe.", "Membuat .rar memerlukan Rar.exe eksternal dari WinRAR."),
+    ("Configure in Settings", "Atur di Setelan"),
+    ("Compression:", "Kompresi:"),
+    ("Store", "Simpan"),
+    ("Fast", "Cepat"),
+    ("Normal", "Normal"),
+    ("Max", "Maks"),
+    ("Password (optional):", "Kata sandi (opsional):"),
+    ("Select Folder to Compress", "Pilih Folder untuk Dikompres"),
+    ("Select Extract Folder", "Pilih Folder Ekstraksi"),
+    ("Color theme:", "Tema warna:"),
+    ("Dark", "Gelap"),
+    ("Light", "Terang"),
+    ("Language:", "Bahasa:"),
+    ("External RAR Encoder (optional, Total Commander style)", "Pengode RAR Eksternal (opsional, gaya Total Commander)"),
+    ("Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code.", "Arahkan ke Rar.exe milik WinRAR untuk membuat arsip .rar tanpa menyertakan kode berpemilik."),
+    ("Browse...", "Telusuri..."),
+    ("Auto-detect", "Deteksi otomatis"),
+    ("Found Rar.exe: {}", "Rar.exe ditemukan: {}"),
+    ("Rar.exe not found in default WinRAR paths or PATH.", "Rar.exe tidak ditemukan di lokasi bawaan WinRAR atau PATH."),
+    ("Status: Rar.exe found — creating .rar archives is enabled.", "Status: Rar.exe ditemukan — pembuatan arsip .rar aktif."),
+    ("Status: Not configured (extracting .rar still works built-in).", "Status: Belum diatur (ekstraksi .rar tetap berfungsi secara bawaan)."),
+    ("Windows Explorer right-click menu (HKCU, no admin)", "Menu klik kanan Windows Explorer (HKCU, tanpa admin)"),
+    ("Updates", "Pembaruan"),
+    ("Current: v{}", "Saat ini: v{}"),
+    ("Check now", "Periksa sekarang"),
+    ("Checking GitHub Releases...", "Memeriksa Rilis GitHub..."),
+    ("New version v{} available!", "Versi baru v{} tersedia!"),
+    ("Download & Install Update", "Unduh & Pasang Pembaruan"),
+    ("You are on the latest version.", "Anda sudah menggunakan versi terbaru."),
+    ("About RustyRAR by Sujalx7 —", "Tentang RustyRAR oleh Sujalx7 —"),
+    ("Operation cancelled", "Operasi dibatalkan"),
+    ("Cancel", "Batal"),
+    ("Close", "Tutup"),
+    ("Files: {} / {}", "Berkas: {} / {}"),
+    ("Size: {} / {}", "Ukuran: {} / {}"),
+    ("Speed: {} MB/s", "Kecepatan: {} MB/dtk"),
+    ("ETA: {}s", "Estimasi: {} dtk"),
+    ("Elapsed: {}s", "Berjalan: {} dtk"),
+    ("Output: {}", "Keluaran: {}"),
+    ("Closes in {}s", "Menutup dalam {} dtk"),
+    ("RustyRAR — Creating Archive", "RustyRAR — Membuat Arsip"),
+    ("RustyRAR — Extracting", "RustyRAR — Mengekstrak"),
+    ("Opened {} ({} files)", "Dibuka {} ({} berkas)"),
+    ("Extracting {}...", "Mengekstrak {}..."),
+    ("Extracted {} files ({}) in {}s", "Diekstrak {} berkas ({}) dalam {} dtk"),
+    ("Creating {}...", "Membuat {}..."),
+    ("Created {} ({} files, {}) in {}s", "Dibuat {} ({} berkas, {}) dalam {} dtk"),
+    ("Testing archive integrity...", "Menguji integritas arsip..."),
+    ("Created {} ({})", "Dibuat {} ({})"),
+    ("Integrity OK: {} files verified ({})", "Integritas OK: {} berkas terverifikasi ({})"),
+    ("Save Archive — RustyRAR", "Simpan Arsip — RustyRAR"),
+    ("Open Archive — RustyRAR", "Buka Arsip — RustyRAR"),
+    ("Select WinRAR Rar.exe", "Pilih Rar.exe WinRAR"),
+    ("Select Files to Compress", "Pilih Berkas untuk Dikompres"),
+    ("Supported Archives", "Arsip yang Didukung"),
+    ("All Files", "Semua Berkas"),
+    ("Archive", "Arsip"),
+    ("Archives", "Arsip"),
+    ("All files", "Semua berkas"),
+    ("Compress with RustyRAR", "Kompres dengan RustyRAR"),
+    ("Open with RustyRAR", "Buka dengan RustyRAR"),
+    ("Extract Here (RustyRAR)", "Ekstrak di Sini (RustyRAR)"),
+    ("Extract to Folder (RustyRAR)", "Ekstrak ke Folder (RustyRAR)"),
+    ("Windows Explorer context menu is available only on Windows.", "Menu konteks Windows Explorer hanya tersedia di Windows."),
+    ("Password required", "Kata sandi diperlukan"),
+    ("Enter the password for {}", "Masukkan kata sandi untuk {}"),
+    ("Incorrect password. Try again.", "Kata sandi salah. Coba lagi."),
+    ("Show password", "Tampilkan kata sandi"),
+    ("OK", "OK"),
+    ("Split to volumes:", "Pecah ke volume:"),
+    ("Single file", "Satu berkas"),
+    ("Created {} ({}, {} volumes)", "Dibuat {} ({}, {} volume)"),
 ];
 
 #[cfg(test)]
@@ -1433,6 +1607,7 @@ mod tests {
             (Language::ZhHant, ZH_HANT),
             (Language::ZhHans, ZH_HANS),
             (Language::Ja, JA),
+            (Language::Id, ID),
         ]
     }
 
@@ -1503,6 +1678,10 @@ mod tests {
         assert_eq!(Language::from_code("zh-Hans"), Some(Language::ZhHans));
         assert_eq!(Language::from_code("zh-Hans-CN"), Some(Language::ZhHans));
         assert_eq!(Language::from_code("zh"), Some(Language::ZhHans));
+        assert_eq!(Language::from_code("id_ID.UTF-8"), Some(Language::Id));
+        assert_eq!(Language::from_code("id-ID"), Some(Language::Id));
+        assert_eq!(Language::from_code("in_ID.UTF-8"), Some(Language::Id));
+        assert_eq!(Language::from_code("in-ID"), Some(Language::Id));
         assert_eq!(Language::from_code("xx"), None);
     }
 
@@ -1513,5 +1692,6 @@ mod tests {
         let simplified = "(\n    \"zh-Hans-CN\"\n)\n";
         assert_eq!(parse_apple_languages(simplified), Some(Language::ZhHans));
         assert_eq!(parse_apple_languages("(\n    \"ja-JP\"\n)\n"), Some(Language::Ja));
+        assert_eq!(parse_apple_languages("(\n    \"id-ID\",\n    \"en-ID\"\n)\n"), Some(Language::Id));
     }
 }

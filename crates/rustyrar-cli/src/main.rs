@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
     ProgressTracker, create_archive, detect_by_extension, extract_archive, list_archive,
-    preview_entry, test_archive,
+    parse_volume_size, preview_entry, test_archive,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -91,8 +91,11 @@ enum Commands {
         password: Option<String>,
         #[arg(short = 'j', long, default_value_t = 0)]
         threads: usize,
+        /// Split archive into fixed-size volumes (e.g. 10M, 100MB, 700M, 4G) producing .001, .002, ...
+        #[arg(short = 'v', long = "split", value_name = "SIZE")]
+        split: Option<String>,
     },
-    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .gz, .zst)
+    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .gz, .zst, or multi-volume .001 / .part1.rar)
     Extract {
         archive: PathBuf,
         /// Extract directly beside the archive
@@ -190,10 +193,15 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
             level,
             password,
             threads,
+            split,
         } => {
             let resolved_fmt = match format {
                 Some(f) => f.into(),
                 None => detect_by_extension(&output)?,
+            };
+            let volume_size = match split.as_deref() {
+                Some(raw) => Some(parse_volume_size(raw)?),
+                None => None,
             };
             let tracker = make_cli_tracker("create");
             let opts = CreateOptions {
@@ -203,12 +211,19 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 level: level.into(),
                 password,
                 threads,
+                volume_size,
             };
             let summary = create_archive(&opts, &tracker, cancel)?;
             eprintln!();
+            let vol_note = if summary.volume_count > 1 {
+                format!(" [{} volumes]", summary.volume_count)
+            } else {
+                String::new()
+            };
             println!(
-                "Created {} ({}) — {} files ({}) in {} ms ({:.2} MB/s)",
+                "Created {}{} ({}) — {} files ({}) in {} ms ({:.2} MB/s)",
                 summary.output_path.display(),
+                vol_note,
                 summary.format.label(),
                 summary.files_processed,
                 human_bytes(summary.bytes_processed),
