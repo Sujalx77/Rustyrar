@@ -145,6 +145,10 @@ pub struct ArchiveEntry {
     pub crc32: Option<u32>,
 }
 
+fn default_volume_count() -> usize {
+    1
+}
+
 /// Archive summary returned when opening/listing an archive.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +157,8 @@ pub struct ArchiveListing {
     pub format: ArchiveFormat,
     pub format_label: String,
     pub archive_size: u64,
+    #[serde(default = "default_volume_count")]
+    pub volume_count: usize,
     pub total_uncompressed: u64,
     pub total_compressed: u64,
     pub entry_count: usize,
@@ -172,6 +178,9 @@ pub struct CreateOptions {
     pub password: Option<String>,
     /// Number of worker threads (0 = automatic via rayon/num_cpus).
     pub threads: usize,
+    /// Optional max size in bytes per split volume (`.001`, `.002`, ...). `None` creates a single file.
+    #[serde(default)]
+    pub volume_size: Option<u64>,
 }
 
 /// Options for extracting an archive.
@@ -196,6 +205,8 @@ pub struct OperationSummary {
     pub bytes_processed: u64,
     pub elapsed_ms: u64,
     pub average_speed_mb_s: f64,
+    #[serde(default = "default_volume_count")]
+    pub volume_count: usize,
 }
 
 /// Result of archive integrity testing.

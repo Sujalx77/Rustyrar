@@ -6,18 +6,24 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
-use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
+use crate::formats::{
+    build_listing_from_volumes, collect_input_items, make_entry, matches_selection,
+};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
 };
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedReader, TrackedWriter};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
+use crate::volume::{ArchiveSink, MultiVolumeReader, resolve_volume_set};
 use crate::RustyRarError;
 
 pub fn list_7z(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
+    let vol_set = resolve_volume_set(path)?;
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
-    let reader = SevenZReader::open(path, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mv = MultiVolumeReader::open(&vol_set)?;
+    let reader = SevenZReader::new(mv, vol_set.total_size, pw)
+        .map_err(|e| map_7z_error(e, password.is_some()))?;
     let archive_encrypted = reader.archive().folders.iter().any(|fold| {
         fold.coders
             .iter()
@@ -51,7 +57,7 @@ pub fn list_7z(path: &Path, password: Option<&str>) -> Result<ArchiveListing, Ru
         }
     }
 
-    build_listing(path, ArchiveFormat::SevenZ, entries)
+    build_listing_from_volumes(&vol_set, ArchiveFormat::SevenZ, entries)
 }
 
 pub fn create_7z(
@@ -59,19 +65,18 @@ pub fn create_7z(
     output_path: &Path,
     level: CompressionLevel,
     password: Option<&str>,
+    volume_size: Option<u64>,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
 
     let (items, total_bytes) = collect_input_items(inputs)?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 
-    let mut writer = SevenZWriter::create(output_path).map_err(|e| map_7z_error(e, false))?;
+    let sink = ArchiveSink::create(output_path, volume_size)?;
+    let mut writer = SevenZWriter::new(sink).map_err(|e| map_7z_error(e, false))?;
     let base_method = match level {
         CompressionLevel::Store => SevenZMethodConfiguration::new(SevenZMethod::COPY),
         _ => {
@@ -106,16 +111,18 @@ pub fn create_7z(
         }
     }
 
-    writer.finish()?;
+    let sink = writer.finish()?;
+    let (final_path, volume_count) = sink.commit()?;
     tracker.finish();
     let snap = tracker.snapshot();
     Ok(OperationSummary {
-        output_path: output_path.to_path_buf(),
+        output_path: final_path,
         format: ArchiveFormat::SevenZ,
         files_processed: snap.files_done,
         bytes_processed: snap.bytes_done,
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
+        volume_count,
     })
 }
 
@@ -129,11 +136,13 @@ pub fn extract_7z(
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
+    let vol_set = resolve_volume_set(archive_path)?;
     fs::create_dir_all(dest_dir)?;
 
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
-    let mut reader =
-        SevenZReader::open(archive_path, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mv = MultiVolumeReader::open(&vol_set)?;
+    let mut reader = SevenZReader::new(mv, vol_set.total_size, pw)
+        .map_err(|e| map_7z_error(e, password.is_some()))?;
 
     let total_files = reader
         .archive()
@@ -205,6 +214,7 @@ pub fn extract_7z(
         bytes_processed: snap.bytes_done,
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
+        volume_count: vol_set.volume_count(),
     })
 }
 
@@ -215,9 +225,11 @@ pub fn test_7z(
     cancel: &CancelToken,
 ) -> Result<TestSummary, RustyRarError> {
     cancel.check()?;
+    let vol_set = resolve_volume_set(archive_path)?;
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
-    let mut reader =
-        SevenZReader::open(archive_path, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mv = MultiVolumeReader::open(&vol_set)?;
+    let mut reader = SevenZReader::new(mv, vol_set.total_size, pw)
+        .map_err(|e| map_7z_error(e, password.is_some()))?;
     let mut tested = 0u64;
     let mut bytes = 0u64;
 
@@ -247,7 +259,7 @@ pub fn test_7z(
 
     tracker.finish();
     Ok(TestSummary {
-        archive_path: archive_path.to_path_buf(),
+        archive_path: vol_set.first_volume,
         format: ArchiveFormat::SevenZ,
         files_tested: tested,
         bytes_verified: bytes,
@@ -263,9 +275,11 @@ pub fn preview_7z(
 ) -> Result<PreviewContent, RustyRarError> {
     let target_norm = normalize_archive_entry_path(entry_path)?;
     let max_bytes = max_preview_bytes_for_entry(&target_norm);
+    let vol_set = resolve_volume_set(archive_path)?;
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
-    let mut reader =
-        SevenZReader::open(archive_path, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mv = MultiVolumeReader::open(&vol_set)?;
+    let mut reader = SevenZReader::new(mv, vol_set.total_size, pw)
+        .map_err(|e| map_7z_error(e, password.is_some()))?;
     let mut found: Option<PreviewContent> = None;
 
     reader

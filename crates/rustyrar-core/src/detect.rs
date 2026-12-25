@@ -1,26 +1,29 @@
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use crate::volume::{MultiVolumeReader, VolumeSet, resolve_volume_set, strip_volume_suffix};
 use crate::{ArchiveFormat, RustyRarError};
 
-/// Detect archive format from magic bytes first, falling back to extension when needed.
+/// Detect archive format from magic bytes first (including across split volumes `.001` / `.part1.rar`),
+/// falling back to extension when needed.
 /// Distinguishes `.tar.gz`/`.tgz` vs single `.gz`, and `.tar.zst`/`.tzst` vs single `.zst`.
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat, RustyRarError> {
-    if path.exists() {
-        if let Ok(Some(fmt)) = detect_by_magic(path) {
+    if let Ok(vol_set) = resolve_volume_set(path) {
+        if let Ok(Some(fmt)) = detect_by_magic_set(&vol_set) {
             return Ok(fmt);
         }
+        return detect_by_extension(&vol_set.logical_archive_path);
     }
     detect_by_extension(path)
 }
 
 pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, RustyRarError> {
-    let name = path
+    let raw_name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .unwrap_or_default();
+    let stripped = strip_volume_suffix(raw_name);
+    let name = stripped.to_ascii_lowercase();
 
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         return Ok(ArchiveFormat::TarGz);
@@ -29,11 +32,9 @@ pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, RustyRarError> 
         return Ok(ArchiveFormat::TarZst);
     }
 
-    match path
+    match Path::new(&name)
         .extension()
         .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
     {
         Some("zip") => Ok(ArchiveFormat::Zip),
         Some("7z") => Ok(ArchiveFormat::SevenZ),
@@ -47,10 +48,10 @@ pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, RustyRarError> 
     }
 }
 
-fn detect_by_magic(path: &Path) -> Result<Option<ArchiveFormat>, RustyRarError> {
-    let mut f = File::open(path)?;
+fn detect_by_magic_set(vol_set: &VolumeSet) -> Result<Option<ArchiveFormat>, RustyRarError> {
+    let mut reader = MultiVolumeReader::open(vol_set)?;
     let mut head = [0u8; 512];
-    let n = f.read(&mut head)?;
+    let n = read_up_to(&mut reader, &mut head)?;
     let buf = &head[..n];
 
     // ZIP: PK\x03\x04, PK\x05\x06 (empty), PK\x07\x08 (spanned)
@@ -72,14 +73,16 @@ fn detect_by_magic(path: &Path) -> Result<Option<ArchiveFormat>, RustyRarError> 
         return Ok(Some(ArchiveFormat::Rar));
     }
 
+    let lower = vol_set
+        .logical_archive_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
     // GZIP: 1F 8B -> check extension or inner tar header
     if buf.starts_with(&[0x1F, 0x8B]) {
-        let lower = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || gzip_holds_tar(path) {
+        if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || gzip_holds_tar(vol_set) {
             return Ok(Some(ArchiveFormat::TarGz));
         }
         return Ok(Some(ArchiveFormat::Gz));
@@ -87,12 +90,7 @@ fn detect_by_magic(path: &Path) -> Result<Option<ArchiveFormat>, RustyRarError> 
 
     // ZSTD: 28 B5 2F FD -> check extension or inner tar header
     if buf.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        let lower = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") || zstd_holds_tar(path) {
+        if lower.ends_with(".tar.zst") || lower.ends_with(".tzst") || zstd_holds_tar(vol_set) {
             return Ok(Some(ArchiveFormat::TarZst));
         }
         return Ok(Some(ArchiveFormat::Zst));
@@ -106,20 +104,31 @@ fn detect_by_magic(path: &Path) -> Result<Option<ArchiveFormat>, RustyRarError> 
     Ok(None)
 }
 
-fn gzip_holds_tar(path: &Path) -> bool {
-    let Ok(f) = File::open(path) else {
+fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, RustyRarError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..])? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    Ok(filled)
+}
+
+fn gzip_holds_tar(vol_set: &VolumeSet) -> bool {
+    let Ok(r) = MultiVolumeReader::open(vol_set) else {
         return false;
     };
-    let mut decoder = flate2::read::GzDecoder::new(f);
+    let mut decoder = flate2::read::GzDecoder::new(r);
     let mut inner = [0u8; 265];
     read_exact_prefix(&mut decoder, &mut inner) && &inner[257..262] == b"ustar"
 }
 
-fn zstd_holds_tar(path: &Path) -> bool {
-    let Ok(f) = File::open(path) else {
+fn zstd_holds_tar(vol_set: &VolumeSet) -> bool {
+    let Ok(r) = MultiVolumeReader::open(vol_set) else {
         return false;
     };
-    let Ok(mut decoder) = zstd::stream::read::Decoder::new(f) else {
+    let Ok(mut decoder) = zstd::stream::read::Decoder::new(r) else {
         return false;
     };
     let mut inner = [0u8; 265];
@@ -138,20 +147,24 @@ fn read_exact_prefix<R: Read>(reader: &mut R, buf: &mut [u8]) -> bool {
     true
 }
 
-/// Strip archive compound extensions for "Extract to [Folder Name]" mode.
+/// Strip multi-volume and archive compound extensions for "Extract to [Folder Name]" mode.
 pub fn archive_folder_stem(path: &Path) -> String {
-    let name = path
+    let raw_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("archive");
+    let stripped = strip_volume_suffix(raw_name);
+    let name = stripped.as_str();
     let lower = name.to_ascii_lowercase();
     for suffix in [".tar.gz", ".tar.zst", ".tgz", ".tzst", ".zip", ".7z", ".rar", ".tar", ".gz", ".zst"] {
         if lower.ends_with(suffix) && name.len() > suffix.len() {
             return name[..name.len() - suffix.len()].to_owned();
         }
     }
-    path.file_stem()
+    Path::new(name)
+        .file_stem()
         .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
         .unwrap_or("archive")
         .to_owned()
 }

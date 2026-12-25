@@ -5,18 +5,22 @@ use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
+use crate::formats::{
+    build_listing_from_volumes, collect_input_items, make_entry, matches_selection,
+};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
 };
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedWriter};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
+use crate::volume::{ArchiveSink, MultiVolumeReader, resolve_volume_set};
 use crate::RustyRarError;
 
 pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, RustyRarError> {
-    let file = BufReader::new(File::open(path)?);
-    let mut archive = ZipArchive::new(file)?;
+    let vol_set = resolve_volume_set(path)?;
+    let reader = BufReader::new(MultiVolumeReader::open(&vol_set)?);
+    let mut archive = ZipArchive::new(reader)?;
     let mut entries = Vec::with_capacity(archive.len());
 
     for i in 0..archive.len() {
@@ -100,7 +104,7 @@ pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, R
         }
     }
 
-    build_listing(path, ArchiveFormat::Zip, entries)
+    build_listing_from_volumes(&vol_set, ArchiveFormat::Zip, entries)
 }
 
 enum PreparedZipPayload {
@@ -115,20 +119,18 @@ struct PreparedZipEntry {
     payload: PreparedZipPayload,
 }
 
-/// Create a `.zip` archive with Rayon parallel file loading + optional AES-256 encryption.
+/// Create a `.zip` (or split `.zip.001`..) archive with Rayon parallel file loading + optional AES-256 encryption.
 pub fn create_zip(
     inputs: &[std::path::PathBuf],
     output_path: &Path,
     level: CompressionLevel,
     password: Option<&str>,
     threads: usize,
+    volume_size: Option<u64>,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
 
     let (items, total_bytes) = collect_input_items(inputs)?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
@@ -169,8 +171,8 @@ pub fn create_zip(
             .collect::<Result<Vec<_>, RustyRarError>>()
     })?;
 
-    let out_file = BufWriter::with_capacity(1024 * 1024, File::create(output_path)?);
-    let mut writer = ZipWriter::new(out_file);
+    let sink = ArchiveSink::create(output_path, volume_size)?;
+    let mut writer = ZipWriter::new(sink);
 
     let base_options = if level == CompressionLevel::Store {
         SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
@@ -223,21 +225,23 @@ pub fn create_zip(
         }
     }
 
-    writer.finish()?;
+    let sink = writer.finish()?;
+    let (final_path, volume_count) = sink.commit()?;
     tracker.finish();
     let snap = tracker.snapshot();
 
     Ok(OperationSummary {
-        output_path: output_path.to_path_buf(),
+        output_path: final_path,
         format: ArchiveFormat::Zip,
         files_processed: snap.files_done,
         bytes_processed: snap.bytes_done,
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
+        volume_count,
     })
 }
 
-/// Extract a `.zip` archive in parallel using Rayon worker-local `ZipArchive` handles,
+/// Extract a `.zip` (or split `.zip.001`..) archive in parallel using Rayon worker-local `ZipArchive` handles,
 /// enforcing Zip-Slip protection on every entry.
 pub fn extract_zip(
     archive_path: &Path,
@@ -250,9 +254,10 @@ pub fn extract_zip(
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
+    let vol_set = resolve_volume_set(archive_path)?;
     fs::create_dir_all(dest_dir)?;
 
-    let mut index_archive = ZipArchive::new(BufReader::new(File::open(archive_path)?))?;
+    let mut index_archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
     let mut file_indices: Vec<usize> = Vec::new();
     let mut total_bytes = 0u64;
 
@@ -301,6 +306,7 @@ pub fn extract_zip(
 
     let pool = build_rayon_pool(threads)?;
     let pw_owned = password.map(str::to_owned);
+    let volume_paths = vol_set.volumes.clone();
 
     pool.install(|| {
         // One archive handle and one copy buffer per worker thread, made on first use. Opening an
@@ -308,12 +314,12 @@ pub fn extract_zip(
         file_indices
             .par_iter()
             .map_init(
-                || None::<(ZipArchive<BufReader<File>>, Vec<u8>)>,
+                || None::<(ZipArchive<BufReader<MultiVolumeReader>>, Vec<u8>)>,
                 |worker, &idx| -> Result<(), RustyRarError> {
                     if worker.is_none() {
                         let archive = ZipArchive::new(BufReader::with_capacity(
                             1024 * 1024,
-                            File::open(archive_path)?,
+                            MultiVolumeReader::from_paths(&volume_paths)?,
                         ))?;
                         *worker = Some((archive, vec![0u8; 1024 * 1024]));
                     }
@@ -368,6 +374,7 @@ pub fn extract_zip(
         bytes_processed: snap.bytes_done,
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
+        volume_count: vol_set.volume_count(),
     })
 }
 
@@ -378,7 +385,8 @@ pub fn test_zip(
     cancel: &CancelToken,
 ) -> Result<TestSummary, RustyRarError> {
     cancel.check()?;
-    let mut archive = ZipArchive::new(BufReader::new(File::open(archive_path)?))?;
+    let vol_set = resolve_volume_set(archive_path)?;
+    let mut archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
     let total_files = archive.len() as u64;
     tracker.set_totals(total_files, 0);
     let mut tested = 0u64;
@@ -412,7 +420,7 @@ pub fn test_zip(
 
     tracker.finish();
     Ok(TestSummary {
-        archive_path: archive_path.to_path_buf(),
+        archive_path: vol_set.first_volume,
         format: ArchiveFormat::Zip,
         files_tested: tested,
         bytes_verified: bytes,
@@ -428,7 +436,8 @@ pub fn preview_zip(
 ) -> Result<PreviewContent, RustyRarError> {
     let target_norm = normalize_archive_entry_path(entry_path)?;
     let max_bytes = max_preview_bytes_for_entry(&target_norm);
-    let mut archive = ZipArchive::new(BufReader::new(File::open(archive_path)?))?;
+    let vol_set = resolve_volume_set(archive_path)?;
+    let mut archive = ZipArchive::new(BufReader::new(MultiVolumeReader::open(&vol_set)?))?;
 
     for i in 0..archive.len() {
         let name_matches = matches!(

@@ -46,7 +46,7 @@ pub fn open_archive_dialog(lang: Language) -> Option<PathBuf> {
 Add-Type -AssemblyName System.Windows.Forms
 $d = New-Object System.Windows.Forms.OpenFileDialog
 $d.Title = '{title}'
-$d.Filter = '{filter_name} (*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.zst;*.tbz2)|*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.zst;*.tar.gz;*.tar.zst'
+$d.Filter = '{filter_name} (*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.zst;*.001;*.r00)|*.zip;*.rar;*.7z;*.tar;*.gz;*.tgz;*.zst;*.tar.gz;*.tar.zst;*.001;*.r00'
 if ($d.ShowDialog() -eq 'OK') {{ [Console]::Out.Write($d.FileName) }}
 "#
     );
@@ -129,7 +129,7 @@ pub fn open_archive_dialog(lang: Language) -> Option<PathBuf> {
         .set_title(tr(lang, "Open Archive — RustyRAR"))
         .add_filter(
             tr(lang, "Archives"),
-            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst"],
+            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst", "001", "r00"],
         )
         .add_filter(tr(lang, "All files"), &["*"])
         .pick_file()
