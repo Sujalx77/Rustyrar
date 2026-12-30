@@ -39,6 +39,10 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      # Without it, some tests do nothing and still pass.
+      - name: Require 7-Zip
+        run: command -v 7z
+
       - name: Test
         run: cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
 
@@ -62,6 +66,11 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+
+      # The tests that use it are not built on Windows.
+      - name: Require 7-Zip
+        if: runner.os != 'Windows'
+        run: command -v 7z
 
       - name: Test
         run: cargo test --locked --no-fail-fast -p rustyrar-core
