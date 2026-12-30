@@ -3,8 +3,9 @@
 
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
-    ExtractedEntry, PreviewContent, ProgressTracker, RustyRarError,
+    ExtractedEntry, MIN_EVENT_GAP, PreviewContent, ProgressTracker, RustyRarError, SevenZAdvanced,
     create_archive, extract_archive, extract_entry_to, list_archive, preview_entry,
+    sevenz_defaults,
 };
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -12,9 +13,14 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
+
+/// Longer than the time without progress events that every tracker keeps between two of them.
+const GAP: Duration = MIN_EVENT_GAP.saturating_mul(2);
 
 const MARK: &[u8] = b"0083;00000000;Test;";
 const QUARANTINE: &str = "com.apple.quarantine";
@@ -68,13 +74,14 @@ impl Fixture {
         name: &str,
         format: ArchiveFormat,
         password: Option<&str>,
+        advanced: Option<SevenZAdvanced>,
     ) -> PathBuf {
         let mut inputs: Vec<PathBuf> = fs::read_dir(self.source())
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
         inputs.sort();
-        self.pack_inputs(name, format, inputs, password)
+        self.pack_inputs(name, format, inputs, password, advanced)
     }
 
     fn pack_inputs(
@@ -83,6 +90,7 @@ impl Fixture {
         format: ArchiveFormat,
         inputs: Vec<PathBuf>,
         password: Option<&str>,
+        advanced: Option<SevenZAdvanced>,
     ) -> PathBuf {
         let opts = CreateOptions {
             inputs,
@@ -92,6 +100,7 @@ impl Fixture {
             password: password.map(str::to_owned),
             threads: 2,
             volume_size: None,
+            advanced,
             overwrite: true,
         };
         let tracker = ProgressTracker::noop("create");
@@ -308,8 +317,31 @@ fn single_entry_keeps_details_in_own_formats() {
     use ArchiveFormat::{SevenZ, Tar, TarGz, TarZst, Zip};
     for format in [Zip, SevenZ, Tar, TarGz, TarZst] {
         let fx = Fixture::new();
-        let archive = fx.pack(&format!("t.{}", format.extension()), format, None);
+        let archive = fx.pack(&format!("t.{}", format.extension()), format, None, None);
         assert_details(&check(&archive, None, true));
+    }
+}
+
+#[test]
+fn single_entry_keeps_details_with_a_password() {
+    let fx = Fixture::new();
+    let defaults = sevenz_defaults(CompressionLevel::Fast, 1000);
+    let hidden = SevenZAdvanced {
+        encrypt_names: true,
+        ..defaults
+    };
+    let open = SevenZAdvanced {
+        encrypt_names: false,
+        ..hidden.clone()
+    };
+    for (name, format, advanced) in [
+        ("t.zip", ArchiveFormat::Zip, None),
+        ("t.7z", ArchiveFormat::SevenZ, Some(open)),
+        ("hidden.7z", ArchiveFormat::SevenZ, Some(hidden)),
+    ] {
+        let archive = fx.pack(name, format, Some("right"), advanced);
+        assert_details(&check(&archive, Some("right"), true));
+        assert_password_errors(&archive, "d/run.sh");
     }
 }
 
@@ -338,7 +370,7 @@ fn single_entry_of_a_compressed_file() {
     let input = fx.write("a [1].txt", b"text");
     for format in [ArchiveFormat::Gz, ArchiveFormat::Zst] {
         let name = format!("a [1].txt.{}", format.extension());
-        fx.pack_inputs(&name, format, vec![input.clone()], None);
+        fx.pack_inputs(&name, format, vec![input.clone()], None, None);
     }
     for ext in ["gz", "zst"] {
         let archive = fx.path(&format!("a [1].txt.{ext}"));
@@ -818,4 +850,59 @@ fn cancel_leaves_nothing() {
         "{result:?}"
     );
     assert!(!fx.path("out").exists());
+}
+
+/// Both the solid 7Z, where another file has to be unpacked first, and the TAR are cancelled when
+/// a part of the entry is on the disk.
+#[test]
+fn cancel_while_writing_leaves_nothing() {
+    const LEN: usize = 8 << 20;
+    let fx = Fixture::new();
+    let inputs = vec![fx.write("a", &[1; 100_000]), fx.write("b", &vec![2; LEN])];
+    for format in [ArchiveFormat::SevenZ, ArchiveFormat::Tar] {
+        let defaults = sevenz_defaults(CompressionLevel::Fast, 1 << 30);
+        let solid = SevenZAdvanced {
+            solid_block_size: 1 << 30,
+            ..defaults
+        };
+        let name = format!("t.{}", format.extension());
+        let archive = fx.pack_inputs(&name, format, inputs.clone(), None, Some(solid));
+        if format == ArchiveFormat::SevenZ {
+            let mut file = File::open(&archive).unwrap();
+            let header = sevenz_rust2::Archive::read(&mut file, &sevenz_rust2::Password::empty());
+            assert_eq!(header.unwrap().blocks.len(), 1);
+        }
+
+        let cancel = CancelToken::new();
+        // How much was done, and how large the temporary file was.
+        let (at, on_disk) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (done, size, token, out) =
+            (at.clone(), on_disk.clone(), cancel.clone(), fx.path("out"));
+        // Progress is throttled.
+        let tracker = ProgressTracker::new("extract", 0, 0, move |event| {
+            std::thread::sleep(GAP);
+            // The first piece can still be in the buffer.
+            if event.bytes_done >= 1 << 16 && !token.is_cancelled() {
+                let files = fs::read_dir(&out)
+                    .unwrap()
+                    .map(|e| e.unwrap().metadata().unwrap().len());
+                size.store(files.sum(), Ordering::SeqCst);
+                done.store(event.bytes_done, Ordering::SeqCst);
+                token.cancel();
+            }
+        });
+        std::thread::sleep(GAP);
+        let result = extract_entry_to(&archive, "b", None, &fx.path("out"), &tracker, &cancel);
+        let at = at.load(Ordering::SeqCst);
+        assert!(at > 0 && at < LEN as u64, "{name}: cancelled at {at}");
+        assert!(
+            on_disk.load(Ordering::SeqCst) > 0,
+            "{name}: nothing was written yet"
+        );
+        assert!(
+            matches!(result, Err(RustyRarError::Cancelled)),
+            "{name}: {result:?}"
+        );
+        assert!(!fx.path("out").exists(), "{name}: {:?}", fx.out());
+    }
 }

@@ -56,7 +56,7 @@ pub fn parse_volume_size(raw: &str) -> Result<u64, RustyRarError> {
 }
 
 /// Parse a size like `parse_volume_size`, but allow any, also 0.
-fn parse_size(raw: &str) -> Result<u64, RustyRarError> {
+pub fn parse_size(raw: &str) -> Result<u64, RustyRarError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(RustyRarError::InvalidInput("the size cannot be empty".to_owned()));

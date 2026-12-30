@@ -1,28 +1,32 @@
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{
     Archive, ArchiveEntry as Entry, ArchiveWriter, BlockDecoder, EncoderConfiguration,
-    EncoderMethod, Error as LibError, NtTime, Password,
+    EncoderMethod, Error as LibError, NtTime, Password, PreparedBlock, SourceReader, prepare_block,
 };
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read, Seek, Write};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use crate::RustyRarError;
+use crate::{RustyRarError, THREAD_NAME};
 use crate::extract_out::{EntryMeta, Extractor};
-use crate::formats::sevenz_plan::physical_memory;
+use crate::formats::sevenz_plan::{
+    Block, Order, blocks_at_once, check_advanced, physical_memory, plan_blocks, settings,
+};
 use crate::formats::{
     Cancellable, InputFile, InputItem, Inputs, ItemKind, Listed, MAX_REFUSALS, Names,
     PASSWORD_CHECK_LEN,
     ReadProblem, TargetBudget,
-    add_symlink, collect_input_items, refusal,
+    add_symlink, collect_input_items, refusal, report,
     format_unix_timestamp, from_windows_time,
     is_symlink_mode, make_entry, matches_selection, read_link_target, read_problem, unix_seconds,
 };
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, LinkKind, OperationSummary, PreviewContent,
-    TestSummary,
+    SevenZAdvanced, SkippedEntry, TestSummary,
 };
 use crate::preview::{
     MAX_PASSWORD_CHECK_BYTES, build_preview, max_preview_bytes_for_entry, password_unchecked,
@@ -771,69 +775,38 @@ pub(crate) fn first_link(path: &Path) -> Result<Option<String>, RustyRarError> {
     Ok(reader.archive.files.iter().find(is_link).map(|entry| entry.name().to_owned()))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn create_7z(
-    inputs: &[std::path::PathBuf],
+    inputs: &[PathBuf],
     output_path: &Path,
     level: CompressionLevel,
+    advanced: Option<&SevenZAdvanced>,
     password: Option<&str>,
+    threads: usize,
     volume_size: Option<u64>,
     overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
+    if let Some(advanced) = advanced {
+        check_advanced(level, advanced)?;
+    }
 
-    let Inputs { items, total_bytes, mut skipped } =
-        collect_input_items(inputs, output_path, volume_size.is_some())?;
+    let Inputs { items, total_bytes, mut skipped } = collect_input_items(inputs, output_path, volume_size.is_some())?;
     let file_count = items.iter().filter(|i| !i.is_dir()).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 
-    let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
+    let sink = CancelSink { inner: ArchiveSink::create(output_path, volume_size, overwrite)?, cancel };
     let mut writer = ArchiveWriter::new(sink).map_err(writing_error)?;
-    let base_method: EncoderConfiguration = Lzma2Options::from_level(level.sevenz_level()).into();
-
-    if let Some(pw) = password {
-        writer.set_content_methods(vec![
-            AesEncoderOptions::new(Password::from(pw)).into(),
-            base_method,
-        ]);
-    } else {
-        writer.set_content_methods(vec![base_method]);
-    }
-
-    for item in items {
-        cancel.check()?;
-        tracker.set_current_file(&item.archive_path);
-        match &item.kind {
-            ItemKind::Dir => {
-                let entry = archive_entry(&item, item.modified);
-                writer.push_archive_entry::<File>(entry, None).map_err(writing_error)?;
-                continue;
-            }
-            // Like in a ZIP, its content is the target.
-            ItemKind::Symlink(target) => {
-                let target = target.to_str().ok_or_else(|| {
-                    RustyRarError::InvalidInput(format!(
-                        "the target of the link '{}' is not valid UTF-8",
-                        item.disk_path.display()
-                    ))
-                })?;
-                let entry = archive_entry(&item, item.modified);
-                writer.push_archive_entry(entry, Some(target.as_bytes())).map_err(writing_error)?;
-            }
-            ItemKind::File => {
-                let mut input = InputFile::open(&item.disk_path)?;
-                let entry = archive_entry(&item, input.modified());
-                let data = TrackedReader::new(&mut input, tracker, cancel);
-                writer.push_archive_entry(entry, Some(data)).map_err(writing_error)?;
-                input.report_changes(&item.archive_path, &mut skipped)?;
-            }
-        }
-        tracker.inc_files(1);
-    }
+    let settings = settings(level, advanced, total_bytes);
+    write_items(
+        &mut writer, items, total_bytes, level, &settings, password, threads, tracker, cancel,
+        &mut skipped,
+    )?;
 
     let sink = writer.finish()?;
-    let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
+    let (final_path, volume_count) = sink.inner.commit(cancel, &mut skipped)?;
     tracker.finish();
     let snap = tracker.snapshot();
     Ok(OperationSummary {
@@ -849,10 +822,126 @@ pub fn create_7z(
     })
 }
 
+/// Compress the items and write them after what is there.
+#[allow(clippy::too_many_arguments)]
+fn write_items(
+    writer: &mut ArchiveWriter<CancelSink<'_>>,
+    mut items: Vec<InputItem>,
+    total_bytes: u64,
+    level: CompressionLevel,
+    settings: &SevenZAdvanced,
+    password: Option<&str>,
+    threads: usize,
+    tracker: &ProgressTracker,
+    cancel: &CancelToken,
+    skipped: &mut Vec<SkippedEntry>,
+) -> Result<(), RustyRarError> {
+    // The order in which the disk lists them must not matter.
+    items.sort_by(|a, b| a.archive_path.cmp(&b.archive_path));
+    let encryption = password.map(|pw| AesEncoderOptions::new(Password::from(pw)));
+    let methods = |x86_filter: bool| {
+        let mut methods: Vec<EncoderConfiguration> = Vec::new();
+        if let Some(options) = &encryption {
+            methods.push(options.clone().into());
+        }
+        if level == CompressionLevel::Store {
+            methods.push(EncoderMethod::COPY.into());
+            return methods;
+        }
+        let mut lzma = Lzma2Options::from_level(level.sevenz_level());
+        lzma.set_dictionary_size(settings.dictionary_size);
+        lzma.set_nice_len(settings.word_size);
+        methods.push(lzma.into());
+        if x86_filter {
+            methods.push(EncoderMethod::BCJ_X86_FILTER.into());
+        }
+        methods
+    };
+
+    // Also for the header, if there is no block.
+    writer.set_content_methods(methods(false));
+    writer.set_encrypt_header(settings.encrypt_names);
+
+    let mut packed = Vec::new();
+    for item in items {
+        cancel.check()?;
+        let modified = match item.kind {
+            ItemKind::Dir => item.modified,
+            // It may have been written to since it was found.
+            ItemKind::File if item.size == 0 => {
+                let input = InputFile::open(&item.disk_path)?;
+                if input.size() > 0 {
+                    packed.push(item);
+                    continue;
+                }
+                input.modified()
+            }
+            ItemKind::File | ItemKind::Symlink(_) => {
+                packed.push(item);
+                continue;
+            }
+        };
+        tracker.set_current_file(&item.archive_path);
+        writer
+            .push_archive_entry::<File>(archive_entry(&item, modified), None)
+            .map_err(writing_error)?;
+        if !item.is_dir() {
+            tracker.inc_files(1);
+        }
+    }
+
+    let job = Job {
+        tracker,
+        cancel,
+        skipped: Mutex::new(std::mem::take(skipped)),
+        stopped: AtomicBool::new(false),
+        error: Mutex::new(None),
+    };
+    let order = Order::of(level, total_bytes, settings.dictionary_size);
+    // Without compression there is no use for the filter.
+    let find_programs = level != CompressionLevel::Store;
+    let blocks = plan_blocks(packed, settings.solid_block_size, order, find_programs, cancel)?;
+    let threads = thread_count(threads, level);
+    let mut rest = blocks.as_slice();
+    while !rest.is_empty() {
+        cancel.check()?;
+        let sizes = rest.iter().map(Block::size);
+        let count = blocks_at_once(sizes, threads, settings.dictionary_size, physical_memory());
+        let (now, later) = rest.split_at(count);
+        rest = later;
+        let result = match now {
+            [block] => {
+                writer.set_content_methods(methods(block.x86_filter));
+                let (entries, sources) = job.open(block);
+                writer.push_archive_entries(entries, sources).map(drop)
+            }
+            _ => job.compress(now, &methods).and_then(|done| {
+                done.into_iter().try_for_each(|block| writer.push_prepared_block(block).map(drop))
+            }),
+        };
+        job.take_error()?;
+        result.map_err(writing_error)?;
+    }
+    *skipped = job.skipped.into_inner().unwrap_or_else(|e| e.into_inner());
+    Ok(())
+}
+
 fn writing_error(err: LibError) -> RustyRarError {
     match err {
         LibError::Io(e, _) => RustyRarError::Io(e),
         err => RustyRarError::SevenZ(err.to_string()),
+    }
+}
+
+/// How many blocks to compress at the same time, if there is enough memory.
+fn thread_count(requested: usize, level: CompressionLevel) -> usize {
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    match (level, requested) {
+        // Only reads and writes.
+        (CompressionLevel::Store, _) => 1,
+        (CompressionLevel::Ultra, 0) => 1,
+        (_, 0) => available,
+        (_, n) => n.min(available),
     }
 }
 
@@ -879,10 +968,182 @@ fn archive_entry(item: &InputItem, modified: Option<SystemTime>) -> Entry {
     entry
 }
 
+/// What the threads that compress blocks share.
+struct Job<'a> {
+    tracker: &'a ProgressTracker,
+    cancel: &'a CancelToken,
+    skipped: Mutex<Vec<SkippedEntry>>,
+    /// Set by the first error, to stop the other threads.
+    stopped: AtomicBool,
+    /// The first error. The library would keep only its text.
+    error: Mutex<Option<RustyRarError>>,
+}
+
+impl Job<'_> {
+    /// The entries of the block and where to read them.
+    ///
+    /// The library wants all entries first, but only so many files can be open. So the dates are
+    /// looked up here, and a file that has another one when it is read is reported.
+    fn open<'j>(&'j self, block: &'j Block) -> (Vec<Entry>, Vec<SourceReader<BlockFile<'j>>>) {
+        let open = |item: &'j InputItem| {
+            let modified = match item.kind {
+                // If this fails, so does reading it.
+                ItemKind::File => {
+                    fs::metadata(&item.disk_path).and_then(|meta| meta.modified()).ok()
+                }
+                _ => item.modified,
+            };
+            let source = BlockFile { job: self, item, modified, state: FileState::New };
+            (archive_entry(item, modified), source.into())
+        };
+        block.items.iter().map(open).unzip()
+    }
+
+    /// Compress each block on a thread of its own.
+    fn compress(
+        &self,
+        blocks: &[Block],
+        methods: &(dyn Fn(bool) -> Vec<EncoderConfiguration> + Sync),
+    ) -> Result<Vec<PreparedBlock>, LibError> {
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = blocks
+                .iter()
+                .map(|block| {
+                    let thread = std::thread::Builder::new().name(THREAD_NAME.to_owned());
+                    thread.spawn_scoped(scope, || {
+                        let (entries, sources) = self.open(block);
+                        let methods = Arc::new(methods(block.x86_filter));
+                        let done = prepare_block(methods, entries, sources);
+                        if done.is_err() {
+                            self.stopped.store(true, Ordering::Relaxed);
+                        }
+                        done
+                    })
+                    .expect("the system starts a thread")
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        })
+    }
+
+    fn fail(&self, error: RustyRarError) -> io::Error {
+        self.stopped.store(true, Ordering::Relaxed);
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+        io::Error::other("stopped")
+    }
+
+    fn take_error(&self) -> Result<(), RustyRarError> {
+        match self.error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The content of one file or link in a block. The file is open only while it is read, as a block
+/// can have more files than a process may open.
+struct BlockFile<'j> {
+    job: &'j Job<'j>,
+    item: &'j InputItem,
+    /// The date that its entry has.
+    modified: Option<SystemTime>,
+    state: FileState,
+}
+
+enum FileState {
+    New,
+    File(BufReader<InputFile>),
+    Link(io::Cursor<Vec<u8>>),
+    Done,
+}
+
+impl BlockFile<'_> {
+    fn start(&self) -> Result<FileState, RustyRarError> {
+        self.job.tracker.set_current_file(&self.item.archive_path);
+        let ItemKind::Symlink(target) = &self.item.kind else {
+            let input = InputFile::open(&self.item.disk_path)?;
+            return Ok(FileState::File(BufReader::with_capacity(64 * 1024, input)));
+        };
+        let target = target.to_str().ok_or_else(|| {
+            RustyRarError::InvalidInput(format!(
+                "the target of the link '{}' is not valid UTF-8",
+                self.item.disk_path.display()
+            ))
+        })?;
+        Ok(FileState::Link(io::Cursor::new(target.as_bytes().to_vec())))
+    }
+
+    fn read_some(&mut self, buf: &mut [u8]) -> Result<usize, RustyRarError> {
+        let Job { tracker, cancel, .. } = *self.job;
+        if matches!(self.state, FileState::New) {
+            cancel.check()?;
+            self.state = self.start()?;
+        }
+        let n = match &mut self.state {
+            FileState::File(input) => loop {
+                match TrackedReader::new(&mut *input, tracker, cancel).read(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    result => break result?,
+                }
+            },
+            FileState::Link(target) => target.read(buf)?,
+            FileState::New | FileState::Done => return Ok(0),
+        };
+        if n == 0 {
+            if let FileState::File(input) = &self.state {
+                let mut skipped = self.job.skipped.lock().unwrap_or_else(|e| e.into_inner());
+                let (input, name) = (input.get_ref(), &self.item.archive_path);
+                if input.modified() != self.modified {
+                    report(&mut skipped, name, "changed while the archive was made, and has its old date");
+                }
+                input.report_changes(name, &mut skipped)?;
+            }
+            self.state = FileState::Done;
+            tracker.inc_files(1);
+        }
+        Ok(n)
+    }
+}
+
+impl Read for BlockFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.job.stopped.load(Ordering::Relaxed) {
+            return Err(io::Error::other("stopped"));
+        }
+        self.read_some(buf).map_err(|e| self.job.fail(e))
+    }
+}
+
+/// Finished blocks are large and written at once, so this makes sure that a cancel is noticed.
+struct CancelSink<'a> {
+    inner: ArchiveSink,
+    cancel: &'a CancelToken,
+}
+
+impl Write for CancelSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.cancel.check().map_err(io::Error::other)?;
+        self.inner.write(&buf[..buf.len().min(1024 * 1024)])
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for CancelSink<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, SeekFrom};
+    use std::io::Cursor;
 
     /// The archive of one file with 5 bytes, which names a dictionary of 4 GiB and a size of `size`
     /// bytes. The header is not compressed.
