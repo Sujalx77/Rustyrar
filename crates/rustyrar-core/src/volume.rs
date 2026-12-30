@@ -785,6 +785,30 @@ struct Identity {
     modified: Option<SystemTime>,
 }
 
+/// A file that is about to be replaced, as it was when it was read.
+#[derive(Debug)]
+pub struct Unchanged {
+    path: PathBuf,
+    identity: Identity,
+}
+
+impl Unchanged {
+    /// Call before reading the file.
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        Ok(Self { path: path.to_owned(), identity: Identity::of(&fs::metadata(path)?) })
+    }
+
+    fn check(&self) -> Result<(), RustyRarError> {
+        if Identity::of(&fs::metadata(&self.path)?) == self.identity {
+            return Ok(());
+        }
+        Err(RustyRarError::Other(format!(
+            "'{}' was changed by another program meanwhile, and stays as it is",
+            self.path.display()
+        )))
+    }
+}
+
 impl Identity {
     fn of(meta: &fs::Metadata) -> Self {
         Self {
@@ -1057,6 +1081,8 @@ pub enum ArchiveSink {
         path: PathBuf,
         target: PathBuf,
         overwrite: bool,
+        /// The older archive, if only this one may be replaced.
+        old: Option<Unchanged>,
         writer: BufWriter<NamedTempFile>,
     },
     Split {
@@ -1091,9 +1117,18 @@ impl ArchiveSink {
                     path: output_path.to_path_buf(),
                     target,
                     overwrite,
+                    old: None,
                     writer: BufWriter::with_capacity(1024 * 1024, file),
                 })
             }
+        }
+    }
+
+    /// Replace nothing but this file, and only if nobody has written to it. A split archive has its
+    /// own checks.
+    pub(crate) fn replace_only(&mut self, file: Unchanged) {
+        if let Self::Single { old, .. } = self {
+            *old = Some(file);
         }
     }
 
@@ -1106,6 +1141,13 @@ impl ArchiveSink {
             }
             Self::Split { .. } => Err(io::ErrorKind::Unsupported.into()),
         }
+    }
+
+    /// End the file at the current position, whatever was written after it before. Not for a split
+    /// archive.
+    pub(crate) fn end_here(&mut self) -> io::Result<()> {
+        let end = self.stream_position()?;
+        self.temp()?.as_file().set_len(end)
     }
 
     /// Flush buffers, commit volume files, and return `(primary_output_path, volume_count)`.
@@ -1122,6 +1164,7 @@ impl ArchiveSink {
                 path,
                 target,
                 overwrite,
+                old,
                 writer,
             } => {
                 let file = writer
@@ -1129,6 +1172,9 @@ impl ArchiveSink {
                     .map_err(|e| RustyRarError::Io(e.into_error()))?;
                 file.as_file().sync_all()?;
                 cancel.check()?;
+                if let Some(old) = old {
+                    old.check()?;
+                }
                 if overwrite {
                     file.persist(target).map_err(|e| e.error)?;
                 } else {
@@ -1371,6 +1417,19 @@ impl Seek for ArchiveSink {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_file_ends_where_it_is_told_to() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a");
+        let mut sink = ArchiveSink::create(&path, None, false).unwrap();
+        sink.write_all(b"a long first version").unwrap();
+        sink.seek(SeekFrom::Start(2)).unwrap();
+        sink.write_all(b"new").unwrap();
+        sink.end_here().unwrap();
+        sink.commit(&CancelToken::new(), &mut Vec::new()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a new");
+    }
 
     #[test]
     fn parses_human_volume_sizes() {

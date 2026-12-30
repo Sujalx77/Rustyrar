@@ -3,7 +3,7 @@ use sevenz_rust2::{
     Archive, ArchiveEntry as Entry, ArchiveWriter, BlockDecoder, EncoderConfiguration,
     EncoderMethod, Error as LibError, NtTime, Password, PreparedBlock, SourceReader, prepare_block,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,9 @@ use std::time::SystemTime;
 
 use crate::{RustyRarError, THREAD_NAME};
 use crate::extract_out::{EntryMeta, Extractor};
+use crate::formats::add::{
+    create_sink, encrypted, new_items, not_kept, not_read_back, not_the_same, pass_on_mark,
+};
 use crate::formats::sevenz_plan::{
     Block, Order, blocks_at_once, check_advanced, physical_memory, plan_blocks, settings,
 };
@@ -35,7 +38,7 @@ use crate::progress::{
     CancelToken, ProgressPhase, ProgressTracker, TrackedReader, TrackedWriter,
 };
 use crate::security::normalize_archive_entry_path;
-use crate::volume::{ArchiveSink, MultiVolumeReader, VolumeSet, resolve_volume_set};
+use crate::volume::{ArchiveSink, MultiVolumeReader, Unchanged, VolumeSet, resolve_volume_set};
 
 /// 7-Zip on Unix sets this attribute and puts the mode in the high half.
 const UNIX_MODE: u32 = 0x8000;
@@ -766,15 +769,6 @@ fn damage(err: &io::Error) -> &'static str {
 
 // ---- Creating ----
 
-/// The first symbolic link in the archive. Its content is only the path that it leads to.
-pub(crate) fn first_link(path: &Path) -> Result<Option<String>, RustyRarError> {
-    let reader = open(&resolve_volume_set(path)?, None)?;
-    let is_link = |entry: &&Entry| {
-        entry_meta(entry).mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000)
-    };
-    Ok(reader.archive.files.iter().find(is_link).map(|entry| entry.name().to_owned()))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn create_7z(
     inputs: &[PathBuf],
@@ -924,6 +918,182 @@ fn write_items(
     }
     *skipped = job.skipped.into_inner().unwrap_or_else(|e| e.into_inner());
     Ok(())
+}
+
+/// Add entries to an archive. The blocks with the data of the old ones are copied as they are, and
+/// the list of all entries is written again with the same details, which is checked. The new entries
+/// are read back.
+pub fn add_to_7z(
+    path: &Path,
+    inputs: &[PathBuf],
+    level: CompressionLevel,
+    tracker: &ProgressTracker,
+    cancel: &CancelToken,
+) -> Result<OperationSummary, RustyRarError> {
+    let unchanged = Unchanged::of(path)?;
+    check_end(path)?;
+    let vol_set = resolve_volume_set(path)?;
+    let Reader { archive: old, mut source, .. } =
+        open(&vol_set, None).map_err(|e| match e {
+            RustyRarError::PasswordRequired => encrypted(),
+            e => e,
+        })?;
+    if old.blocks.iter().any(is_encrypted) {
+        return Err(encrypted());
+    }
+    if old.files.iter().any(|entry| entry.has_stream() && !entry.has_crc) {
+        return Err(not_kept("an entry without a checksum"));
+    }
+
+    // A mark that something is to be deleted is not a file, but must keep its meaning.
+    let known = old.files.iter().map(|entry| (entry.name(), entry.is_directory()));
+    let Inputs { items, total_bytes, mut skipped } = new_items(path, inputs, known)?;
+    let new_count = items.len();
+    let file_count = items.iter().filter(|item| !item.is_dir()).count() as u64;
+    let old_bytes = old.pack_sizes().iter().fold(0u64, |sum, size| sum.saturating_add(*size));
+    // What is new is read back at the end.
+    tracker.set_totals(file_count, total_bytes.saturating_mul(2).saturating_add(old_bytes));
+    // None of these names is that of an old entry.
+    let added: HashSet<String> = items.iter().map(|item| item.archive_path.clone()).collect();
+
+    let sink = CancelSink { inner: create_sink(path, unchanged)?, cancel };
+    let mut writer = ArchiveWriter::new(sink).map_err(writing_error)?;
+    copy_entries(&old, &mut RawData { inner: &mut source, tracker, cancel }, &mut writer)?;
+    let settings = settings(level, None, total_bytes);
+    write_items(
+        &mut writer, items, total_bytes, level, &settings, None, 0, tracker, cancel, &mut skipped,
+    )?;
+    let mut sink = writer.finish()?.inner;
+    pass_on_mark(&vol_set.volumes, &mut sink, path, tracker, &mut skipped)?;
+
+    let written = Cancellable::new(BufReader::new(sink.temp()?.reopen()?), cancel);
+    let mut new = Reader::new(written, None, physical_memory() / 4)?;
+    let count = new.archive.files.len();
+    if count != old.files.len() + new_count || !has_same_entries(&old, &new.archive) {
+        return Err(not_the_same());
+    }
+    let bytes_processed = tracker.bytes_done();
+    let mut name = String::new();
+    // The library compares the checksums. Blocks with only old entries are not read.
+    new.for_each(cancel, |entry| added.contains(entry.name()), |entry, data| {
+        name.clear();
+        name.push_str(entry.name());
+        tracker.set_current_file(entry.name());
+        let mut sink = TrackedWriter::new(io::sink(), tracker, cancel);
+        copy(data, |piece| Ok(sink.write_all(piece)?))?;
+        Ok(true)
+    })
+    .map_err(|e| not_read_back(&name, e))?;
+    drop((old, new, source));
+
+    let (output_path, volume_count) = sink.commit(cancel, &mut skipped)?;
+    tracker.finish();
+    let snap = tracker.snapshot();
+    Ok(OperationSummary {
+        output_path,
+        format: ArchiveFormat::SevenZ,
+        files_processed: snap.files_done,
+        bytes_processed,
+        elapsed_ms: snap.elapsed_ms,
+        average_speed_mb_s: snap.speed_mb_s,
+        volume_count,
+        skipped,
+        unmarked_files: tracker.unmarked_files(),
+    })
+}
+
+/// Look whether the archive ends with its list of entries. Anything after that would be lost.
+fn check_end(path: &Path) -> Result<(), RustyRarError> {
+    let mut file = File::open(path)?;
+    let mut start = [0u8; 32];
+    file.read_exact(&mut start)
+        .map_err(|_| RustyRarError::Damaged("the archive is too short".to_owned()))?;
+    let number = |at: usize| u64::from_le_bytes(start[at..at + 8].try_into().expect("8 bytes"));
+    let end = number(12).checked_add(number(20)).and_then(|end| end.checked_add(32));
+    match end {
+        Some(end) if end < file.metadata()?.len() => Err(not_kept("data after its end")),
+        // The reader finds what is missing.
+        _ => Ok(()),
+    }
+}
+
+/// Copy the entries in their order, as far as empty ones are not between those of one block. They
+/// belong to none.
+fn copy_entries(
+    old: &Archive,
+    source: &mut (impl Read + Seek),
+    writer: &mut ArchiveWriter<CancelSink<'_>>,
+) -> Result<(), RustyRarError> {
+    let mut next_block = 0;
+    let mut copy_blocks = |writer: &mut ArchiveWriter<_>, end: usize| {
+        while next_block < end {
+            writer
+                .push_raw_block(old, next_block, source, |entry| entry.name().to_owned())
+                .map_err(writing_error)?;
+            next_block += 1;
+        }
+        Ok::<_, RustyRarError>(())
+    };
+    for (entry, block) in old.files.iter().zip(&old.stream_map.file_block_index) {
+        match block {
+            Some(block) if entry.has_stream() => copy_blocks(writer, block + 1)?,
+            _ => {
+                writer
+                    .push_archive_entry::<File>(entry.clone(), None)
+                    .map_err(writing_error)?;
+            }
+        }
+    }
+    copy_blocks(writer, old.blocks.len())
+}
+
+/// Whether the new archive has every entry of the old one, with the same details. Entries of the same
+/// path must have the same order, as the last one wins.
+fn has_same_entries(old: &Archive, new: &Archive) -> bool {
+    let details = |entry: &Entry| {
+        let dates = (
+            entry.has_last_modified_date.then(|| u64::from(entry.last_modified_date)),
+            entry.has_creation_date.then(|| u64::from(entry.creation_date)),
+            entry.has_access_date.then(|| u64::from(entry.access_date)),
+        );
+        let attributes = entry.has_windows_attributes.then_some(entry.windows_attributes);
+        let kind = (entry.has_stream, entry.is_directory, entry.is_anti_item);
+        (entry.name.clone(), kind, dates, attributes, entry.size, entry.has_crc.then_some(entry.crc))
+    };
+    let path = |entry: &Entry| {
+        normalize_archive_entry_path(entry.name()).unwrap_or_else(|_| entry.name().to_owned())
+    };
+    let mut wanted: HashMap<String, Vec<_>> = HashMap::new();
+    for entry in &old.files {
+        wanted.entry(path(entry)).or_default().push(details(entry));
+    }
+    let mut found: HashMap<String, Vec<_>> = HashMap::new();
+    for entry in &new.files {
+        let path = path(entry);
+        if wanted.contains_key(&path) {
+            found.entry(path).or_default().push(details(entry));
+        }
+    }
+    wanted == found
+}
+
+/// The packed data of the old entries, which counts as progress.
+struct RawData<'a, R> {
+    inner: R,
+    tracker: &'a ProgressTracker,
+    cancel: &'a CancelToken,
+}
+
+impl<R: Read> Read for RawData<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        TrackedReader::new(&mut self.inner, self.tracker, self.cancel).read(buf)
+    }
+}
+
+impl<R: Seek> Seek for RawData<'_, R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
 }
 
 fn writing_error(err: LibError) -> RustyRarError {

@@ -522,6 +522,38 @@ fn a_single_stream_follows_a_linked_input() {
 }
 
 #[test]
+fn ds_store_is_left_out() {
+    let fx = Fixture::new();
+    let src = fx.path("src");
+    fs::create_dir_all(src.join("sub/.DS_Store.d")).unwrap();
+    for name in [".DS_Store", "sub/.DS_Store", "sub/a"] {
+        fs::write(src.join(name), "x").unwrap();
+    }
+    fs::create_dir(fx.path("picked")).unwrap();
+    let picked = fx.write("picked/.DS_Store", b"x");
+    for format in DETAIL_FORMATS {
+        let name = format!("t.{}", format.extension());
+        let inputs = [src.clone(), picked.clone()];
+        let archive = fx.pack_own(&name, format, &inputs, None).unwrap();
+        let listing = list_archive(&archive, None).unwrap();
+        let mut names: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|e| e.path.trim_end_matches('/'))
+            .collect();
+        names.sort();
+        let expected = [
+            ".DS_Store",
+            "src",
+            "src/sub",
+            "src/sub/.DS_Store.d",
+            "src/sub/a",
+        ];
+        assert_eq!(names, expected, "{format:?}");
+    }
+}
+
+#[test]
 fn unreadable_input_names_the_file_and_keeps_the_old_archive() {
     // Larger ZIP inputs are read while the archive is written, smaller ones before.
     let large = 17 * 1024 * 1024;

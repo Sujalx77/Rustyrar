@@ -7,6 +7,7 @@ pub mod sevenz_plan;
 mod tar_entries;
 pub mod tar_fmt;
 mod tar_sparse;
+pub(crate) mod zip_add;
 pub mod zip_fmt;
 mod zip_names;
 pub mod zip_utf8;
@@ -337,6 +338,18 @@ pub fn collect_input_items(
     output_path: &Path,
     split: bool,
 ) -> Result<Inputs, RustyRarError> {
+    let mut found = find_items(inputs, output_path, split)?;
+    link_notes::report_links(&found.items, &mut found.skipped);
+    Ok(found)
+}
+
+/// Like `collect_input_items`, but without notes about links: they can lead to what an archive has
+/// already.
+fn find_items(
+    inputs: &[PathBuf],
+    output_path: &Path,
+    split: bool,
+) -> Result<Inputs, RustyRarError> {
     if inputs.is_empty() {
         return Err(RustyRarError::InvalidInput(
             "at least one input file or folder is required".to_owned(),
@@ -375,7 +388,12 @@ pub fn collect_input_items(
         }
 
         // Directory: walk recursively including the root folder name.
-        for entry_res in WalkDir::new(raw_input).follow_links(false) {
+        let walk = WalkDir::new(raw_input)
+            .follow_links(false)
+            .into_iter()
+            // The files the Finder leaves in folders, unless one is an input itself.
+            .filter_entry(|e| !cfg!(unix) || e.depth() == 0 || e.file_name() != ".DS_Store");
+        for entry_res in walk {
             let entry = entry_res.map_err(|e| RustyRarError::Io(e.into()))?;
             // The name is compared first because resolving the path of every file is slow.
             if old_names.contains(entry.file_name())
@@ -409,7 +427,6 @@ pub fn collect_input_items(
         return Err(RustyRarError::InvalidInput(message));
     }
 
-    link_notes::report_links(&found.items, &mut found.skipped);
     Ok(Inputs {
         items: found.items,
         total_bytes: found.total_bytes,

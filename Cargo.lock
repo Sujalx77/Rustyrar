@@ -2876,6 +2876,7 @@ dependencies = [
  "crc32fast",
  "encoding_rs",
  "flate2",
+ "icu_normalizer",
  "libc",
  "rayon",
  "serde",
