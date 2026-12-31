@@ -1,14 +1,15 @@
-use sevenz_rust::lzma::LZMA2Options;
-use sevenz_rust::{
-    AesEncoderOptions, Password, SevenZArchiveEntry, SevenZMethodConfiguration, SevenZReader,
-    SevenZWriter,
+use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+use sevenz_rust2::{
+    ArchiveEntry as Entry, ArchiveReader, ArchiveWriter, EncoderConfiguration, EncoderMethod,
+    EntryDecision, Error as LibError, Password,
 };
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::formats::{
-    build_listing_from_volumes, collect_input_items, make_entry, matches_selection,
+    build_listing_from_volumes, collect_input_items, format_unix_timestamp, from_windows_time,
+    make_entry, matches_selection, unix_seconds,
 };
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
@@ -24,12 +25,12 @@ pub fn list_7z(path: &Path, password: Option<&str>) -> Result<ArchiveListing, Ru
     let vol_set = resolve_volume_set(path)?;
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
     let mv = MultiVolumeReader::open(&vol_set)?;
-    let reader = SevenZReader::new(mv, vol_set.total_size, pw)
-        .map_err(|e| map_7z_error(e, password.is_some()))?;
-    let archive_encrypted = reader.archive().folders.iter().any(|fold| {
-        fold.coders
+    let reader = ArchiveReader::new(mv, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
+    let archive_encrypted = reader.archive().blocks.iter().any(|block| {
+        block
+            .coders
             .iter()
-            .any(|c| c.decompression_method_id() == [0x06, 0xf1, 0x07, 0x01])
+            .any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
     });
     let mut entries = Vec::with_capacity(reader.archive().files.len());
 
@@ -41,11 +42,11 @@ pub fn list_7z(path: &Path, password: Option<&str>) -> Result<ArchiveListing, Ru
             if norm.is_empty() {
                 continue;
             }
-            let modified = if f.has_last_modified_date {
-                Some(format!("{:?}", f.last_modified_date))
-            } else {
-                None
-            };
+            let modified = f
+                .has_last_modified_date
+                .then(|| from_windows_time(f.last_modified_date().into()))
+                .flatten()
+                .and_then(|time| format_unix_timestamp(unix_seconds(time)));
             entries.push(make_entry(
                 &norm,
                 f.is_directory(),
@@ -78,11 +79,8 @@ pub fn create_7z(
     tracker.set_totals(file_count, total_bytes);
 
     let sink = ArchiveSink::create(output_path, volume_size)?;
-    let mut writer = SevenZWriter::new(sink).map_err(|e| map_7z_error(e, false))?;
-    // sevenz-rust can read the COPY method but not write it, so `Store` uses the lowest LZMA2
-    // preset instead of failing.
-    let base_method: SevenZMethodConfiguration =
-        LZMA2Options::with_preset(level.sevenz_level()).into();
+    let mut writer = ArchiveWriter::new(sink).map_err(|e| map_7z_error(e, false))?;
+    let base_method: EncoderConfiguration = Lzma2Options::from_level(level.sevenz_level()).into();
 
     if let Some(pw) = password {
         writer.set_content_methods(vec![
@@ -96,7 +94,7 @@ pub fn create_7z(
     for item in items {
         cancel.check()?;
         tracker.set_current_file(&item.archive_path);
-        let entry = SevenZArchiveEntry::from_path(&item.disk_path, item.archive_path.clone());
+        let entry = Entry::from_path(&item.disk_path, item.archive_path.clone());
         if item.is_dir {
             writer
                 .push_archive_entry::<File>(entry, None)
@@ -142,8 +140,8 @@ pub fn extract_7z(
 
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
     let mv = MultiVolumeReader::open(&vol_set)?;
-    let mut reader = SevenZReader::new(mv, vol_set.total_size, pw)
-        .map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mut reader =
+        ArchiveReader::new(mv, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
 
     let total_files = reader
         .archive()
@@ -162,11 +160,11 @@ pub fn extract_7z(
     let fe_result = reader
         .for_each_entries(|entry, r| {
             if cancel.is_cancelled() {
-                return Err(sevenz_rust::Error::other("operation cancelled"));
+                return Err(stop("operation cancelled"));
             }
             let raw_name = entry.name().to_owned();
             let norm = normalize_archive_entry_path(&raw_name)
-                .map_err(|e| sevenz_rust::Error::other(e.to_string()))?;
+                .map_err(|e| stop(e.to_string()))?;
             if norm.is_empty() || !matches_selection(&norm, &selected_owned) {
                 if !entry.is_directory() {
                     io::copy(r, &mut io::sink())?;
@@ -175,7 +173,7 @@ pub fn extract_7z(
             }
 
             let target = sanitize_extract_path(&dest_owned, &raw_name)
-                .map_err(|e| sevenz_rust::Error::other(e.to_string()))?;
+                .map_err(|e| stop(e.to_string()))?;
             tracker.set_current_file(&norm);
 
             if entry.is_directory() {
@@ -187,7 +185,7 @@ pub fn extract_7z(
                 fs::create_dir_all(parent)?;
             }
             if target.exists() && !overwrite {
-                return Err(sevenz_rust::Error::other(format!(
+                return Err(stop(format!(
                     "target exists: {}",
                     target.display()
                 )));
@@ -243,18 +241,18 @@ pub fn test_7z(
     let vol_set = resolve_volume_set(archive_path)?;
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
     let mv = MultiVolumeReader::open(&vol_set)?;
-    let mut reader = SevenZReader::new(mv, vol_set.total_size, pw)
-        .map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mut reader =
+        ArchiveReader::new(mv, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
     let mut tested = 0u64;
     let mut bytes = 0u64;
 
     reader
         .for_each_entries(|entry, r| {
             if cancel.is_cancelled() {
-                return Err(sevenz_rust::Error::other("operation cancelled"));
+                return Err(stop("operation cancelled"));
             }
             let _ = normalize_archive_entry_path(entry.name())
-                .map_err(|e| sevenz_rust::Error::other(e.to_string()))?;
+                .map_err(|e| stop(e.to_string()))?;
             tracker.set_current_file(entry.name());
             if !entry.is_directory() {
                 let mut sink = TrackedWriter::new(io::sink(), tracker, cancel);
@@ -293,31 +291,36 @@ pub fn preview_7z(
     let vol_set = resolve_volume_set(archive_path)?;
     let pw = password.map(Password::from).unwrap_or_else(Password::empty);
     let mv = MultiVolumeReader::open(&vol_set)?;
-    let mut reader = SevenZReader::new(mv, vol_set.total_size, pw)
-        .map_err(|e| map_7z_error(e, password.is_some()))?;
+    let mut reader =
+        ArchiveReader::new(mv, pw).map_err(|e| map_7z_error(e, password.is_some()))?;
     let mut found: Option<PreviewContent> = None;
 
     reader
-        .for_each_entries(|entry, r| {
+        .for_each_entries_with_decision(|entry, r| {
             if let Ok(norm) = normalize_archive_entry_path(entry.name()) {
                 if norm == target_norm && !entry.is_directory() {
                     let mut buf = Vec::new();
                     r.take((max_bytes + 1) as u64).read_to_end(&mut buf)?;
                     found = Some(build_preview(&norm, &buf, entry.size));
-                    return Ok(false);
+                    return Ok(EntryDecision::Stop);
                 }
             }
             if !entry.is_directory() {
                 io::copy(r, &mut io::sink())?;
             }
-            Ok(true)
+            Ok(EntryDecision::Continue)
         })
         .map_err(|e| map_7z_error(e, password.is_some()))?;
 
     found.ok_or_else(|| RustyRarError::EntryNotFound(entry_path.to_owned()))
 }
 
-fn map_7z_error(err: sevenz_rust::Error, has_password: bool) -> RustyRarError {
+/// An error of ours, to stop the library with.
+fn stop(message: impl Into<String>) -> LibError {
+    LibError::Other(message.into().into())
+}
+
+fn map_7z_error(err: LibError, has_password: bool) -> RustyRarError {
     let msg = err.to_string();
     let lower = msg.to_ascii_lowercase();
     if lower.contains("password") || lower.contains("maybe bad password") {

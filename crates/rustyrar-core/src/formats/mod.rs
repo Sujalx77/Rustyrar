@@ -9,6 +9,7 @@ pub mod zstd_fmt;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
 
 use crate::progress::CancelToken;
@@ -272,4 +273,18 @@ pub fn matches_selection(entry_path: &str, selected: &[String]) -> bool {
 pub fn format_unix_timestamp(secs: u64) -> Option<String> {
     chrono::DateTime::from_timestamp(secs as i64, 0)
         .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+/// Seconds since 1970. Earlier dates become 1970.
+pub(crate) fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// 7Z counts time in steps of 100 ns since 1601.
+pub(crate) fn from_windows_time(ticks: u64) -> Option<SystemTime> {
+    const UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+    let since_1601 = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    SystemTime::UNIX_EPOCH
+        .checked_sub(Duration::from_secs(UNIX_EPOCH_SECS))?
+        .checked_add(since_1601)
 }
