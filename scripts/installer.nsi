@@ -70,6 +70,7 @@ Section "!${APP_NAME} (Core Application)" SecCore
     File "/oname=libwinpthread-1.dll" "${WINPTHREAD_DLL}"
   !endif
   File "..\README.md"
+  File "..\THIRD-PARTY-NOTICES.md"
 
   SetOutPath "$INSTDIR\scripts"
   File "install-context-menu.ps1"
@@ -163,6 +164,7 @@ Section "Uninstall"
   Delete /REBOOTOK "$INSTDIR\rustyrar_shell.dll.old"
   Delete "$INSTDIR\libwinpthread-1.dll"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.md"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$INSTDIR\scripts\install-context-menu.ps1"
   Delete "$INSTDIR\scripts\uninstall-context-menu.ps1"
