@@ -29,6 +29,16 @@ fn find_checksum(checksums: &str, file_name: &str) -> Option<String> {
     })
 }
 
+/// A release without a trusted checksum URL cannot be used for one-click updates.
+fn trusted_checksums_url(checksums_url: Option<&str>) -> Result<&str, String> {
+    let url = checksums_url
+        .ok_or_else(|| "the release does not provide SHA-256 checksums".to_owned())?;
+    if !url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
+        return Err("refusing to read checksums from an untrusted URL".to_owned());
+    }
+    Ok(url)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
@@ -40,7 +50,7 @@ pub struct UpdateInfo {
     pub installer_url: Option<String>,
     pub installer_name: Option<String>,
     pub installer_size: Option<u64>,
-    /// Link to the SHA-256 list of the release, when the release has one.
+    /// URL of the release's SHA-256 manifest, if published.
     pub checksums_url: Option<String>,
 }
 
@@ -164,11 +174,7 @@ pub fn download_and_launch_installer(
     if !installer_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
         return Err("refusing to download update from untrusted URL".to_owned());
     }
-    let checksums_url = checksums_url
-        .ok_or_else(|| "the release does not provide SHA-256 checksums".to_owned())?;
-    if !checksums_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
-        return Err("refusing to read checksums from an untrusted URL".to_owned());
-    }
+    let checksums_url = trusted_checksums_url(checksums_url)?;
 
     let safe_name = PathBuf::from(installer_name)
         .file_name()
@@ -285,7 +291,10 @@ mod tests {
 
         let invalid = format!("{}g  installer.exe\n", "0".repeat(63));
         assert_eq!(find_checksum(&invalid, "installer.exe"), None);
-        assert_eq!(find_checksum(&format!("{}  installer.exe\n", "0".repeat(63)), "installer.exe"), None);
+        assert_eq!(
+            find_checksum(&format!("{}  installer.exe\n", "0".repeat(63)), "installer.exe"),
+            None
+        );
     }
 
     #[test]
@@ -293,6 +302,15 @@ mod tests {
         let list = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  another.exe\n";
         assert_eq!(find_checksum(list, "installer.exe"), None);
         assert_eq!(find_checksum("", "installer.exe"), None);
+    }
+
+    #[test]
+    fn installer_update_requires_a_trusted_checksum_url() {
+        assert!(trusted_checksums_url(None).is_err());
+        assert!(trusted_checksums_url(Some("https://example.com/SHA256SUMS.txt")).is_err());
+
+        let trusted = "https://github.com/Sujalx77/Rustyrar/releases/download/v1/SHA256SUMS.txt";
+        assert_eq!(trusted_checksums_url(Some(trusted)), Ok(trusted));
     }
 
     #[test]
