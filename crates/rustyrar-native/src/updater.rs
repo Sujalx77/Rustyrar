@@ -18,7 +18,10 @@ fn find_checksum(checksums: &str, file_name: &str) -> Option<String> {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?.trim_start_matches('*');
-        if name.eq_ignore_ascii_case(&wanted) && hash.len() == 64 {
+        if name.eq_ignore_ascii_case(&wanted)
+            && hash.len() == 64
+            && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
             Some(hash.to_ascii_lowercase())
         } else {
             None
@@ -161,16 +164,29 @@ pub fn download_and_launch_installer(
     if !installer_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
         return Err("refusing to download update from untrusted URL".to_owned());
     }
-    if let Some(url) = checksums_url {
-        if !url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
-            return Err("refusing to read checksums from an untrusted URL".to_owned());
-        }
+    let checksums_url = checksums_url
+        .ok_or_else(|| "the release does not provide SHA-256 checksums".to_owned())?;
+    if !checksums_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
+        return Err("refusing to read checksums from an untrusted URL".to_owned());
     }
+
     let safe_name = PathBuf::from(installer_name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| n.to_lowercase().ends_with(".exe"))
         .ok_or_else(|| "invalid installer filename".to_owned())?;
+
+    // Obtain the expected digest before downloading the executable. If the release
+    // has no usable checksum entry, fail closed without leaving an unverified file.
+    let checksum_text = ureq::get(checksums_url)
+        .set("User-Agent", "RustyRAR")
+        .timeout(Duration::from_secs(60))
+        .call()
+        .map_err(|e| format!("cannot read checksums: {e}"))?
+        .into_string()
+        .map_err(|e| format!("cannot read checksums: {e}"))?;
+    let expected_checksum = find_checksum(&checksum_text, &safe_name)
+        .ok_or_else(|| "the release has no valid SHA-256 checksum for this file".to_owned())?;
 
     let folder = update_folder();
     std::fs::create_dir_all(&folder)
@@ -210,23 +226,10 @@ pub fn download_and_launch_installer(
     }
     let actual = format!("{:x}", hasher.finalize());
 
-    // Check the file against the published SHA-256 before it runs.
-    if let Some(url) = checksums_url {
-        let text = ureq::get(url)
-            .set("User-Agent", "RustyRAR")
-            .timeout(Duration::from_secs(60))
-            .call()
-            .map_err(|e| format!("cannot read checksums: {e}"))?
-            .into_string()
-            .map_err(|e| format!("cannot read checksums: {e}"))?;
-        let Some(expected) = find_checksum(&text, &safe_name) else {
-            let _ = std::fs::remove_file(&dest);
-            return Err("the release has no checksum for this file".to_owned());
-        };
-        if actual != expected {
-            let _ = std::fs::remove_file(&dest);
-            return Err("the update file does not match the published checksum".to_owned());
-        }
+    // Never start an installer unless its bytes match the published SHA-256.
+    if actual != expected_checksum {
+        let _ = std::fs::remove_file(&dest);
+        return Err("the update file does not match the published checksum".to_owned());
     }
 
     // Start the installer with its normal windows. The user sees every step.
@@ -270,6 +273,26 @@ mod tests {
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(find_checksum(list, "missing.exe"), None);
+    }
+
+    #[test]
+    fn checksum_requires_a_valid_sha256_digest() {
+        let valid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            find_checksum(&format!("{valid}  installer.exe\\n"), "installer.exe"),
+            Some(valid.to_owned())
+        );
+
+        let invalid = format!("{}g  installer.exe\\n", "0".repeat(63));
+        assert_eq!(find_checksum(&invalid, "installer.exe"), None);
+        assert_eq!(find_checksum(&format!("{}  installer.exe\\n", "0".repeat(63)), "installer.exe"), None);
+    }
+
+    #[test]
+    fn missing_checksum_entry_is_not_accepted() {
+        let list = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  another.exe\\n";
+        assert_eq!(find_checksum(list, "installer.exe"), None);
+        assert_eq!(find_checksum("", "installer.exe"), None);
     }
 
     #[test]
