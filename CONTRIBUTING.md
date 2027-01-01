@@ -1,216 +1,189 @@
 # Contributing to RustyRAR
 
-Thank you for your interest in contributing to **RustyRAR**! RustyRAR is a fast, memory-safe, multi-threaded desktop archive manager built in Rust and Tauri v2, maintained by [Sujalx77](https://github.com/Sujalx77).
+Thank you for your interest in contributing to **RustyRAR**! RustyRAR is a multi-platform archive manager with a shared Rust engine, a Tauri v2 desktop application, a command-line interface, and a native Linux desktop application.
 
-This guide explains how to set up your development environment, verify your changes, and submit pull requests.
+The upstream project is maintained by [Sujalx77](https://github.com/Sujalx77). This guide describes the current repository layout and the verification commands used by the project.
 
 ---
 
-## 1. Maintainer & Repository Overview
+## 1. Project overview
 
-- **Repository:** [Sujalx77/Rustyrar](https://github.com/Sujalx77/Rustyrar)
+- **Upstream repository:** [Sujalx77/Rustyrar](https://github.com/Sujalx77/Rustyrar)
 - **Default branch:** `main`
 - **Maintainer:** [Sujalx77](https://github.com/Sujalx77) (Sujalx7)
-- **License:** [MIT](LICENSE) (Copyright 2026 Sujalx7)
-- **Homepage:** https://sujalx77.github.io/Rustyrar/
+- **License:** [MIT](LICENSE)
+- **Website:** https://sujalx77.github.io/Rustyrar/
 - **Primary language:** Rust
-- **Tech stack:** Rust, Tauri v2, Node.js / npm, TypeScript, Vite, GitHub Actions
 
-All contributions should target the `main` branch unless otherwise discussed with the maintainer.
+### Main components
 
----
+| Path | Purpose |
+| --- | --- |
+| `crates/rustyrar-core` | Shared archive engine, format handlers, extraction, and security checks |
+| `crates/rustyrar-cli` | Command-line interface |
+| `crates/rustyrar-shell` | Windows shell integration library |
+| `desktop/` | Tauri v2, React, TypeScript, and Vite application |
+| `crates/rustyrar-native/` | Native eframe desktop application, used for Linux |
+| `macos/` | macOS app and Finder Sync integration |
+| `packaging/linux/` | Linux RPM and AppImage packaging |
+| `scripts/` | Windows installer and shell integration scripts |
 
-## 2. Prerequisites & Local Development Setup
+The root Cargo workspace and `crates/rustyrar-native` are separate Cargo workspaces. When changing native Linux code, run formatting and checks for that manifest separately.
 
-RustyRAR is a multi-language project. You will need the Rust toolchain, Node.js/npm, and a C compiler for native bindings.
+## 2. Prerequisites
 
-### Required tools
+Install the tools needed for the component you are changing:
 
 | Tool | Purpose |
-|------|---------|
-| [Rust](https://rustup.rs/) | Core library, CLI, and Tauri backend |
-| [Node.js](https://nodejs.org/) + npm | Desktop frontend (Vite + TypeScript) |
-| C compiler (e.g. `gcc`, `clang`, or MSVC) | Native Rust bindings / build scripts |
+| --- | --- |
+| [Rust stable](https://rustup.rs/) | Rust engine, CLI, and desktop backends |
+| [Node.js 22](https://nodejs.org/) and npm | Tauri frontend |
+| A C/C++ toolchain | Native dependencies and build scripts |
+| [7-Zip](https://www.7-zip.org/) | Required by archive-engine tests that use external archive fixtures |
 
-### Environment variables
+Platform-specific development dependencies:
 
-Copy `.env.example` to `.env` in the relevant package directories and fill in the values. Refer to `.env.example` for the exact variable names expected by the project. Do not commit your `.env` file.
+- **Windows:** Use the MSVC Rust toolchain and Visual Studio C++ Build Tools. The desktop app uses Tauri v2.
+- **Linux:** The native app uses eframe on Wayland or X11. Building it requires a C/C++ toolchain, `pkg-config`, and the development files for bzip2 and xkbcommon. At runtime, an OpenGL driver and `xdg-desktop-portal` with a file chooser backend are required.
+- **macOS:** The Tauri application and Finder Sync integration have platform-specific files under `macos/`.
 
-### Clone the repository
+No `.env.example` setup is required by the current repository.
+
+## 3. Clone and build
+
+Clone the upstream repository:
 
 ```bash
 git clone https://github.com/Sujalx77/Rustyrar.git
 cd Rustyrar
 ```
 
-### Rust workspace setup
-
-The Rust code lives in a Cargo workspace:
-
-- `crates/rustyrar-core` — archive format detection and operations library
-- `crates/rustyrar-cli` — command-line interface
-- `crates/rustyrar-native` — native desktop integration
-- `desktop/src-tauri` — Tauri v2 backend for the desktop app
-
-From the repository root, you can build and test the Rust workspace:
-
-```bash
-cargo build
-cargo test
-```
-
-### Desktop frontend setup
-
-The Tauri frontend lives in `desktop/`:
-
-```bash
-cd desktop
-npm install
-npm run dev        # Start the Vite dev server
-npm run build      # Production build
-```
-
-### Platform-specific notes
-
-- **Windows:** Ensure you have the Rust MSVC toolchain and Visual Studio Build Tools installed.
-- **Linux:** See `crates/rustyrar-native/tests/linux.rs` and `scripts/build-app.sh` for Linux packaging details.
-- **macOS:** See `macos/` for app bundle and Finder Sync extension configuration.
-
----
-
-## 3. Exact Verification Commands Before Submitting a PR
-
-Before opening a pull request, run the following checks from the repository root (or the appropriate subdirectory) to ensure your changes pass the project's build, test, and lint gates.
-
 ### Rust workspace
 
-```bash
-# Format all Rust code
-cargo fmt --all
-
-# Check for compiler warnings
-cargo check --all-targets
-
-# Run the full test suite
-cargo test --all-targets
-
-# Run clippy lints
-cargo clippy --all-targets -- -D warnings
-```
-
-### Existing test files
-
-The repository contains automated tests that must pass:
-
-- `crates/rustyrar-core/tests/archive_roundtrip.rs` — archive round-trip tests
-- `crates/rustyrar-native/tests/linux.rs` — Linux native integration tests
-
-Run them explicitly:
+The root workspace contains the core engine, CLI, Windows shell library, and Tauri backend. The Tauri build expects the frontend output directory to exist:
 
 ```bash
-cargo test --test archive_roundtrip
-cargo test --test linux --manifest-path crates/rustyrar-native/Cargo.toml
+mkdir -p desktop/dist
+cargo check --locked --workspace
+cargo test --locked --workspace
 ```
 
-### Desktop frontend (Tauri + Vite)
+For the core engine and CLI test suite, use the same focused command as CI:
+
+```bash
+cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
+```
+
+### Native Linux application
+
+The native Linux application has its own manifest and target directory:
+
+```bash
+cargo build --release --locked --manifest-path crates/rustyrar-native/Cargo.toml
+cargo build --release --locked -p rustyrar-cli
+```
+
+The Linux RPM and AppImage packaging script is `packaging/linux/build-packages.sh`. It expects the built desktop and CLI executables, RPM build tools, desktop-file validation tools, and AppImage tooling. See [the Linux packaging script](packaging/linux/build-packages.sh) and [the Linux workflow](.github/workflows/linux.yml) for the exact packaging environment.
+
+### Tauri frontend
 
 ```bash
 cd desktop
+npm ci
+npm run dev
+```
 
-# Install dependencies
-npm install
+Create a production frontend build with:
 
-# Type-check
-npx tsc --noEmit
-
-# Lint (if configured in package.json)
-npm run lint
-
-# Build for production
+```bash
 npm run build
 ```
 
-### CI workflows
+The build script runs TypeScript compilation before Vite, so it also performs the frontend type check.
 
-The project uses GitHub Actions for deployment and releases:
+## 4. Verification before submitting a PR
 
-- `.github/workflows/pages.yml` — deploys the website to GitHub Pages
-- `.github/workflows/release.yml` — builds and publishes releases
+Run checks for the parts you changed. The commands below reflect the current workspace layout and CI checks.
 
-Your PR should not break these workflows. If you modify build scripts, Tauri config, or frontend assets, verify that the corresponding workflow still applies.
+### Formatting
 
----
+From the repository root:
 
-## 4. Branch Naming, Commit & Pull Request Process
-
-### Branch naming
-
-Create a feature branch from `main` using one of the following patterns:
-
+```bash
+cargo fmt --all -- --check
+cargo fmt --manifest-path crates/rustyrar-native/Cargo.toml -- --check
 ```
+
+### Root Rust workspace
+
+```bash
+mkdir -p desktop/dist
+cargo check --locked --workspace
+cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
+```
+
+The core tests use 7-Zip for some external fixture and disk-image checks. Install it before running the full suite.
+
+### Native Linux smoke test
+
+This integration test is ignored by default because it opens GUI windows. Run it only from a graphical Wayland or X11 session:
+
+```bash
+cargo test --release --locked \
+  --manifest-path crates/rustyrar-native/Cargo.toml \
+  --test linux -- --ignored
+```
+
+### Frontend
+
+```bash
+cd desktop
+npm ci
+npm run build
+```
+
+The build includes TypeScript checking; there is currently no separate `lint` script in `desktop/package.json`.
+
+## 5. Branches, commits, and pull requests
+
+Create a focused branch from the latest upstream `main`. Suggested branch prefixes:
+
+```text
 feature/short-description
 fix/short-description
 docs/short-description
 chore/short-description
 ```
 
-Example:
+Use clear conventional commit messages:
 
-```bash
-git checkout -b feature/add-zstd-support
-git checkout -b fix/linux-context-menu
-```
-
-### Commit guidelines
-
-Write clear, conventional commit messages:
-
-```
+```text
 type(scope): short description
-
-Optional body explaining the "why" and any breaking changes.
 ```
 
-Common types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `build`, `ci`.
+Common types include `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `build`, and `ci`.
 
-Example:
-
-```
-feat(core): add Zstandard archive detection
-
-Detect .zst files via magic bytes and expose through the Format enum.
-```
-
-### Pull request workflow
+To contribute from a fork:
 
 1. Push your branch to your fork of `Sujalx77/Rustyrar`.
-2. Open a pull request against `main`.
-3. Fill out the PR template (if present) with a clear description of changes, linked issues, and verification steps you performed.
-4. The maintainer ([Sujalx77](https://github.com/Sujalx77)) will review your PR. Be prepared to address review comments and re-run verification commands if requested.
-5. Once approved, the maintainer will merge your branch into `main`.
+2. Open a pull request from that branch into the upstream `main` branch.
+3. Describe the problem, the change, and the verification commands you ran.
+4. Keep each pull request focused on one concern. Split large changes into smaller reviewable contributions.
+5. Address maintainer feedback and rerun the relevant checks when requested.
 
-Please keep PRs focused on a single concern. Large refactors should be split into smaller, reviewable changes.
+## 6. Security and conduct
 
----
+Do not report security vulnerabilities in public issues. Use the repository's private vulnerability reporting process or contact the maintainer through GitHub.
 
-## 5. Security Vulnerability Reporting & Code of Conduct
-
-### Security vulnerabilities
-
-If you discover a security vulnerability in RustyRAR, **do not open a public issue**. Instead, contact the maintainer directly through GitHub or the repository's security advisory process so the issue can be addressed before public disclosure.
-
-### Code of conduct
-
-By participating in this project, you agree to interact respectfully with other contributors and the maintainer. Harassment, hate speech, and disruptive behavior will not be tolerated. Maintainers have the right to remove comments, issues, or PRs that violate these expectations.
-
----
+Be respectful and constructive when communicating with the maintainer and other contributors. Keep discussions focused on improving RustyRAR.
 
 ## Additional resources
 
-- [README.md](README.md) — project overview and usage
-- [LICENSE](LICENSE) — MIT license text
-- [docs/brand-guidelines.md](docs/brand-guidelines.md) — branding and design guidelines
-- [Tauri v2 documentation](https://tauri.app/v2/) — desktop framework reference
-- [Rust documentation](https://doc.rust-lang.org/) — language reference
+- [README.md](README.md) — features, supported formats, and user/build instructions
+- [LICENSE](LICENSE) — MIT license
+- [Brand guidelines](docs/brand-guidelines.md)
+- [Linux context menu documentation](docs/linux-context-menu.md)
+- [Tauri v2 documentation](https://tauri.app/v2/)
+- [Rust documentation](https://doc.rust-lang.org/)
 
 Thank you for helping make RustyRAR better!
