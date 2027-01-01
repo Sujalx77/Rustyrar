@@ -279,18 +279,18 @@ mod tests {
     fn checksum_requires_a_valid_sha256_digest() {
         let valid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(
-            find_checksum(&format!("{valid}  installer.exe\\n"), "installer.exe"),
+            find_checksum(&format!("{valid}  installer.exe\n"), "installer.exe"),
             Some(valid.to_owned())
         );
 
-        let invalid = format!("{}g  installer.exe\\n", "0".repeat(63));
+        let invalid = format!("{}g  installer.exe\n", "0".repeat(63));
         assert_eq!(find_checksum(&invalid, "installer.exe"), None);
-        assert_eq!(find_checksum(&format!("{}  installer.exe\\n", "0".repeat(63)), "installer.exe"), None);
+        assert_eq!(find_checksum(&format!("{}  installer.exe\n", "0".repeat(63)), "installer.exe"), None);
     }
 
     #[test]
     fn missing_checksum_entry_is_not_accepted() {
-        let list = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  another.exe\\n";
+        let list = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  another.exe\n";
         assert_eq!(find_checksum(list, "installer.exe"), None);
         assert_eq!(find_checksum("", "installer.exe"), None);
     }
