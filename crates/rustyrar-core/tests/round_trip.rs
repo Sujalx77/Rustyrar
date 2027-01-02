@@ -238,52 +238,21 @@ fn adding_a_file_that_is_there_changes_nothing() {
     }
 }
 
-/// With a link that leads outside, or names that are the same on many disks.
+/// Adding does not unpack, so both files stay.
 #[test]
-fn an_archive_that_would_lose_something_is_not_added_to() {
-    let fx = Fixture::new();
-    let options = zip::write::SimpleFileOptions::default();
-    let mut zip = zip::ZipWriter::new(fs::File::create(fx.path("link.zip")).unwrap());
-    zip.add_symlink("d/link", "/etc/hosts", options).unwrap();
-    zip.finish().unwrap();
-    for (name, names) in [("case.zip", ["x/A.txt", "x/a.txt"]), ("form.zip", ["\u{e9}", "e\u{301}"])] {
-        let mut zip = zip::ZipWriter::new(fs::File::create(fx.path(name)).unwrap());
-        for name in names {
-            zip.start_file(name, options).unwrap();
-            std::io::Write::write_all(&mut zip, name.as_bytes()).unwrap();
-        }
-        zip.finish().unwrap();
-    }
-
-    fx.write("more.txt", "more");
-    for name in ["link.zip", "case.zip", "form.zip"] {
-        let archive = fx.path(name);
-        let before = fs::read(&archive).unwrap();
-        let result = fx.add(&archive, "more.txt");
-        // Where the disk tells the names apart, nothing is lost.
-        let is_alike = name == "link.zip" || fx.path("SRC").exists();
-        assert_eq!(result.is_err(), is_alike, "{name}: {result:?}");
-        if is_alike {
-            assert_eq!(fs::read(&archive).unwrap(), before, "{name}");
-        }
-    }
-}
-
-/// Of two files with the same name, only the last one would be unpacked.
-#[test]
-fn an_archive_with_a_name_twice_is_not_added_to() {
+fn a_name_twice_stays_twice() {
     let fx = Fixture::new();
     let archive = fx.path("twice.7z");
     let mut sevenz = sevenz_rust2::ArchiveWriter::create(&archive).unwrap();
-    for text in ["first", "second"] {
+    for text in ["first", "second!"] {
         let entry = sevenz_rust2::ArchiveEntry::new_file("d/a.txt");
         sevenz.push_archive_entry(entry, Some(text.as_bytes())).unwrap();
     }
     sevenz.finish().unwrap();
     fx.write("more.txt", "more");
 
-    let before = fs::read(&archive).unwrap();
-    let error = fx.add(&archive, "more.txt").unwrap_err().to_string();
-    assert!(error.contains("'d/a.txt'"), "{error}");
-    assert_eq!(fs::read(&archive).unwrap(), before);
+    fx.add(&archive, "more.txt").unwrap();
+    let listing = rustyrar_core::list_archive(&archive, None).unwrap();
+    let found: Vec<_> = listing.entries.iter().map(|e| (e.path.as_str(), e.size)).collect();
+    assert_eq!(found, [("d/a.txt", 5), ("d/a.txt", 7), ("more.txt", 4)]);
 }

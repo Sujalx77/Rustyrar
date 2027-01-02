@@ -67,6 +67,8 @@ pub enum CompressionLevel {
     #[default]
     Normal,
     Maximum,
+    /// The smallest 7Z archive, slower and with more memory. For other formats like `Maximum`.
+    Ultra,
 }
 
 impl CompressionLevel {
@@ -76,7 +78,7 @@ impl CompressionLevel {
             Self::Store => 0,
             Self::Fast => 1,
             Self::Normal => 6,
-            Self::Maximum => 9,
+            Self::Maximum | Self::Ultra => 9,
         }
     }
 
@@ -86,7 +88,7 @@ impl CompressionLevel {
             Self::Store => 0,
             Self::Fast => 1,
             Self::Normal => 6,
-            Self::Maximum => 9,
+            Self::Maximum | Self::Ultra => 9,
         }
     }
 
@@ -96,7 +98,7 @@ impl CompressionLevel {
             Self::Store => 1,
             Self::Fast => 3,
             Self::Normal => 7,
-            Self::Maximum => 19,
+            Self::Maximum | Self::Ultra => 19,
         }
     }
 
@@ -106,7 +108,7 @@ impl CompressionLevel {
             Self::Store => 0,
             Self::Fast => 1,
             Self::Normal => 5,
-            Self::Maximum => 9,
+            Self::Maximum | Self::Ultra => 9,
         }
     }
 }
@@ -271,6 +273,9 @@ pub struct CreateOptions {
     /// Optional max size in bytes per split volume (`.001`, `.002`, ...). `None` creates a single file.
     #[serde(default)]
     pub volume_size: Option<u64>,
+    /// Only for 7Z, other formats ignore it. `None` uses the settings of the level.
+    #[serde(default)]
+    pub advanced: Option<SevenZAdvanced>,
     /// Whether to replace an archive that is there. Without it, a taken name is the error
     /// `AlreadyExists`, whether it was taken before or is by the time the archive is ready.
     #[serde(default = "yes", deserialize_with = "yes_if_null")]
@@ -295,9 +300,26 @@ impl Default for CreateOptions {
             password: None,
             threads: 0,
             volume_size: None,
+            advanced: None,
             overwrite: true,
         }
     }
+}
+
+/// Settings for a 7Z archive. `sevenz_defaults` gives those of a level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SevenZAdvanced {
+    /// In bytes, from 64 KiB to 768 MiB. It is made smaller if the files are smaller together, if
+    /// the encoder would need more than half of the memory, or to the next size that the format
+    /// knows. `Store` ignores it.
+    pub dictionary_size: u32,
+    /// From 8 to 273. `Store` ignores it.
+    pub word_size: u32,
+    /// The most bytes that are compressed together. With 0, every file is compressed on its own.
+    pub solid_block_size: u64,
+    /// Whether a password also hides the names.
+    pub encrypt_names: bool,
 }
 
 /// Options for extracting an archive.

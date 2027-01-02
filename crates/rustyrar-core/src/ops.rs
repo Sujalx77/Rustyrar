@@ -1,9 +1,8 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::detect::{archive_folder_stem, detect_format, detect_format_with};
 use crate::extract_out::{ConflictHandler, Extractor, ReplaceCheck};
-use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_fmt, zip_utf8, zstd_fmt};
+use crate::formats::{rar_fmt, sevenz_fmt, tar_fmt, zip_add, zip_fmt, zip_utf8, zstd_fmt};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, ConflictChoice, CreateOptions, ExtractOptions,
     ExtractTarget, ExtractedEntry, NameEncoding, OperationSummary, PreviewContent, TestSummary,
@@ -300,7 +299,9 @@ pub fn create_archive(
             &opts.inputs,
             &opts.output_path,
             opts.level,
+            opts.advanced.as_ref(),
             pw,
+            opts.threads,
             opts.volume_size,
             opts.overwrite,
             tracker,
@@ -358,15 +359,22 @@ pub fn save_with_utf8_names(
     cancelled_or(result, cancel)
 }
 
-/// Add files/folders to an existing ZIP or 7Z archive (WinRAR-style "add to archive").
+/// Add files and folders to an existing ZIP or 7Z archive.
 ///
-/// RAR is extract-only and the tar/zst family has no safe append path, so only `.zip` and `.7z`
-/// are accepted. The archive is rebuilt into a temporary file (existing entries are extracted to
-/// a staging dir, then re-compressed together with the new inputs) and swapped over the original
-/// only on success; on any error or cancellation the original is left untouched.
+/// The entries that are there stay as they are: their packed data is copied and not unpacked, so
+/// nothing of them is written to another place and nothing is lost, like comments, links, dates and
+/// modes. What cannot be kept is an error before anything is changed, and so are an archive that is
+/// encrypted or split, one that is not writable, and an input whose name is in the archive already,
+/// or differs from one there only in case or Unicode form. Only a folder may be like one that is
+/// there: the two become one when they are extracted, on many disks also if the names are only alike.
 ///
-/// An archive that cannot be unpacked completely is an error, such as with a link that leads outside or
-/// two names that are the same on this disk. So is one with links on other systems than Unix.
+/// The new archive is written next to the old one and then takes its place. Before that, the new
+/// entries are read back and compared with their checksums. Of the old ones, only the list is read
+/// back and compared: their data is copied, but not read again.
+///
+/// After an error or a cancel the old archive is as it was. That is so too if the program is killed,
+/// but then the unfinished file stays beside it, with a name like `.rustyrar-….tmp`. Nothing removes
+/// it later. If the archive has another name through a hard link, that one keeps the old archive.
 pub fn add_entries_to_archive(
     archive_path: &Path,
     inputs: &[PathBuf],
@@ -375,172 +383,24 @@ pub fn add_entries_to_archive(
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
-    let format = detect_format(archive_path)?;
+    let format = cancelled_or(detect_format_with(archive_path, cancel), cancel)?;
     if !matches!(format, ArchiveFormat::Zip | ArchiveFormat::SevenZ) {
         return Err(RustyRarError::UnsupportedFormat(format!(
             "adding entries is only supported for ZIP and 7Z ({} archives cannot be modified)",
             format.label()
         )));
     }
-
-    let listing = list_archive(archive_path, None)?;
-    if listing.has_encrypted_entries {
-        return Err(RustyRarError::InvalidInput(
-            "cannot add entries to an encrypted archive".to_owned(),
-        ));
-    }
-    if listing.volume_count > 1 {
+    let volumes = resolve_volume_set(archive_path)?;
+    if volumes.kind != VolumeKind::Single {
         return Err(RustyRarError::UnsupportedFormat(
             "cannot add entries to a split (multi-volume) archive".to_owned(),
         ));
     }
-
-    // Only the last one would be unpacked.
-    let mut names = HashSet::new();
-    if let Some(twice) = listing.entries.iter().find(|e| !e.is_dir && !names.insert(&e.path)) {
-        return Err(RustyRarError::InvalidInput(format!(
-            "cannot add entries to this archive: it has several files with the name '{}'",
-            twice.path
-        )));
-    }
-
-    // Other systems than Unix unpack them as files.
-    let link = match format {
-        _ if cfg!(unix) => None,
-        ArchiveFormat::Zip => zip_fmt::first_link(archive_path)?,
-        _ => sevenz_fmt::first_link(archive_path)?,
-    };
-    if let Some(name) = link {
-        return Err(RustyRarError::UnsupportedFormat(format!(
-            "cannot add entries to an archive with links, such as '{name}'"
-        )));
-    }
-
-    let staging = tempfile::Builder::new()
-        .prefix("rustyrar-add-")
-        .tempdir()
-        .map_err(|e| RustyRarError::Other(format!("failed to create staging dir: {e}")))?;
-    let staging = Staging(staging);
-    let extract_opts = ExtractOptions {
-        archive_path: archive_path.to_path_buf(),
-        target: ExtractTarget::Custom(staging.0.path().to_path_buf()),
-        password: None,
-        selected_entries: Vec::new(),
-        overwrite: false,
-        name_encoding: NameEncoding::Utf8,
-    };
-    let unpacked = extract_archive(
-        &extract_opts,
-        0,
-        &ProgressTracker::noop("add-stage"),
-        cancel,
-    )
-    .map_err(|e| without_folder(e, staging.0.path()))?;
-    // It would be missing in the new archive.
-    if let Some(entry) = unpacked.skipped.first() {
-        return Err(RustyRarError::InvalidInput(format!(
-            "cannot add entries to this archive: '{}' cannot be unpacked: {}",
-            entry.path, entry.reason
-        )));
-    }
-
-    let mut rebuild_inputs: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(staging.0.path())? {
-        rebuild_inputs.push(entry?.path());
-    }
-    rebuild_inputs.extend(inputs.iter().cloned());
-
-    let parent = archive_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let stem = archive_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("archive");
-    let tmp_out = parent.join(format!(".{stem}.rustyrar-tmp-{}", std::process::id()));
-
     let result = match format {
-        ArchiveFormat::Zip => zip_fmt::create_zip(
-            &rebuild_inputs,
-            &tmp_out,
-            level,
-            None,
-            0,
-            None,
-            true,
-            tracker,
-            cancel,
-        ),
-        ArchiveFormat::SevenZ => sevenz_fmt::create_7z(
-            &rebuild_inputs,
-            &tmp_out,
-            level,
-            None,
-            None,
-            true,
-            tracker,
-            cancel,
-        ),
-        _ => Err(RustyRarError::UnsupportedFormat(
-            "unreachable format in add_entries_to_archive".to_owned(),
-        )),
+        ArchiveFormat::Zip => zip_add::add_to_zip(archive_path, inputs, level, tracker, cancel),
+        _ => sevenz_fmt::add_to_7z(archive_path, inputs, level, tracker, cancel),
     };
-
-    match result {
-        Ok(summary) => {
-            std::fs::rename(&tmp_out, archive_path)?;
-            Ok(OperationSummary {
-                output_path: archive_path.to_path_buf(),
-                format: summary.format,
-                files_processed: summary.files_processed,
-                bytes_processed: summary.bytes_processed,
-                elapsed_ms: summary.elapsed_ms,
-                average_speed_mb_s: summary.average_speed_mb_s,
-                volume_count: 1,
-                skipped: summary.skipped,
-                unmarked_files: 0,
-            })
-        }
-        Err(err) => {
-            let _ = std::fs::remove_file(&tmp_out);
-            Err(without_folder(err, staging.0.path()))
-        }
-    }
-}
-
-/// The folder for what is unpacked. It is removed also if there are read-only folders in it.
-struct Staging(tempfile::TempDir);
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        make_writable(self.0.path());
-    }
-}
-
-#[cfg(unix)]
-fn make_writable(folder: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            make_writable(&entry.path());
-        }
-    }
-}
-
-/// Names files as they are in the archive, and not in the temporary folder that they were unpacked to.
-fn without_folder(error: RustyRarError, folder: &Path) -> RustyRarError {
-    let folder = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
-    let shorten = |text: String| text.replace(&folder, "");
-    match error {
-        RustyRarError::InvalidInput(text) => RustyRarError::InvalidInput(shorten(text)),
-        RustyRarError::Io(e) if e.to_string().contains(&folder) => {
-            std::io::Error::new(e.kind(), shorten(e.to_string())).into()
-        }
-        error => error,
-    }
+    cancelled_or(result, cancel)
 }
 
 /// Verify archive readability, path safety, and decompression checksums without writing files.
@@ -598,23 +458,6 @@ pub fn preview_entry_with(
         ArchiveFormat::Zst => zstd_fmt::preview_zst(archive_path, entry_path),
     };
     hint_at_lost_volume(result, &volumes)
-}
-
-#[cfg(all(test, unix))]
-#[test]
-fn a_read_only_folder_does_not_stay_in_the_temporary_folder() {
-    use std::os::unix::fs::PermissionsExt;
-    let staging = Staging(tempfile::tempdir().unwrap());
-    let path = staging.0.path().to_owned();
-    for name in ["a", "a/b"] {
-        std::fs::create_dir(path.join(name)).unwrap();
-        std::fs::write(path.join(name).join("file"), name).unwrap();
-    }
-    for name in ["a/b", "a"] {
-        std::fs::set_permissions(path.join(name), std::fs::Permissions::from_mode(0o555)).unwrap();
-    }
-    drop(staging);
-    assert!(!path.exists());
 }
 
 #[cfg(test)]

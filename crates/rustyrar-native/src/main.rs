@@ -1959,7 +1959,7 @@ impl RustyRarApp {
             CompressionLevel::Store => "-m0",
             CompressionLevel::Fast => "-m1",
             CompressionLevel::Normal => "-m3",
-            CompressionLevel::Maximum => "-m5",
+            CompressionLevel::Maximum | CompressionLevel::Ultra => "-m5",
         };
         let mut cmd = std::process::Command::new(rar_exe);
         cmd.args(["a", "-r", "-ep1", "-y", m_flag]);
@@ -2115,6 +2115,7 @@ impl RustyRarApp {
                     password,
                     threads: 0,
                     volume_size,
+                    advanced: None,
                     overwrite: true,
                 };
                 create_archive(&opts, &tracker, &cancel).map_err(|e| e.to_string())

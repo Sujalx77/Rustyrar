@@ -103,6 +103,7 @@ impl Fixture {
                 password: None,
                 threads: 1,
                 volume_size: None,
+                advanced: None,
                 overwrite: true,
             },
             &ProgressTracker::noop("create"),

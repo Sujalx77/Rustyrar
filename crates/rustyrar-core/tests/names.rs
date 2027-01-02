@@ -4,7 +4,7 @@
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
     ProgressTracker, archive_folder_stem, create_archive, detect_by_extension, extract_archive,
-    format_volume_size, list_archive, parse_volume_size, resolve_extract_destination, resolve_volume_set,
+    format_volume_size, list_archive, parse_size, resolve_extract_destination, resolve_volume_set,
     strip_split_output_suffix, strip_volume_suffix, test_archive, volume,
 };
 use std::fs;
@@ -131,7 +131,7 @@ fn no_name_is_too_strange() {
         if i % 10 == 0 {
             let _ = resolve_volume_set(&empty.path().join(&name));
         }
-        let _ = parse_volume_size(&name).map(format_volume_size);
+        let _ = parse_size(&name).map(format_volume_size);
 
         let folder = archive_folder_stem(Path::new(&name));
         assert!(

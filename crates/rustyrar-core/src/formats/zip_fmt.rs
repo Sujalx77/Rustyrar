@@ -125,19 +125,6 @@ fn known_target<R: Read>(
 }
 
 /// Create a `.zip` (or split `.zip.001`..) archive with Rayon parallel file loading + optional AES-256 encryption.
-/// The first symbolic link in the archive. Its content is only the path that it leads to.
-pub(crate) fn first_link(path: &Path) -> Result<Option<String>, RustyRarError> {
-    let mut archive = ZipArchive::new(BufReader::new(std::fs::File::open(path)?))?;
-    let names = decode_entry_names(&archive, NameEncoding::Auto)?.names;
-    for (i, name) in names.into_iter().enumerate() {
-        let entry = archive.by_index_raw(i)?;
-        if entry.unix_mode().is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
-            return Ok(Some(name));
-        }
-    }
-    Ok(None)
-}
-
 pub fn create_zip(
     inputs: &[std::path::PathBuf],
     output_path: &Path,

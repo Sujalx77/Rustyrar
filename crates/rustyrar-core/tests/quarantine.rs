@@ -78,6 +78,7 @@ fn archive(tmp: &Path, format: ArchiveFormat, volume_size: Option<u64>) -> PathB
             password: None,
             threads: 1,
             volume_size,
+            advanced: None,
             overwrite: true,
         },
         &ProgressTracker::noop("create"),
@@ -252,6 +253,7 @@ fn a_split_archive_takes_the_mark_of_its_first_volume() {
 fn the_mark_of_any_volume_counts() {
     for format in [
         ArchiveFormat::Zip,
+        ArchiveFormat::SevenZ,
         ArchiveFormat::TarGz,
     ] {
         for marked in ["002", "003"] {

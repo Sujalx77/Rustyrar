@@ -4,9 +4,9 @@
 use rustyrar_core::extract_out::ConflictHandler;
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, ConflictChoice, CreateOptions, ExtractOptions,
-    ExtractTarget, MIN_EVENT_GAP, OperationSummary, ProgressEvent, ProgressPhase,
-    ProgressTracker, RustyRarError, create_archive, extract_archive_with,
-    extract_entry_to, list_archive, preview_entry, test_archive,
+    ExtractTarget, MIN_EVENT_GAP, OperationSummary, PreviewContent, ProgressEvent, ProgressPhase,
+    ProgressTracker, RustyRarError, SevenZAdvanced, create_archive, extract_archive_with,
+    extract_entry_to, list_archive, preview_entry, sevenz_defaults, test_archive,
 };
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -99,6 +99,7 @@ impl Fixture {
                 password: password.map(str::to_owned),
                 threads: 1,
                 volume_size: None,
+                advanced: None,
                 overwrite: true,
             },
             &ProgressTracker::noop("create"),
@@ -215,6 +216,7 @@ fn create_opts(
         password: password.map(str::to_owned),
         threads: 2,
         volume_size: None,
+        advanced: None,
         overwrite: true,
     }
 }
@@ -520,6 +522,44 @@ fn a_single_stream_follows_a_linked_input() {
 }
 
 #[test]
+fn ds_store_is_left_out() {
+    let fx = Fixture::new();
+    let src = fx.path("src");
+    fs::create_dir_all(src.join("sub/.DS_Store.d")).unwrap();
+    for name in [".DS_Store", "sub/.DS_Store", "sub/a"] {
+        fs::write(src.join(name), "x").unwrap();
+    }
+    // Only the files are of the Finder.
+    fs::create_dir_all(src.join("other/.DS_Store")).unwrap();
+    fs::write(src.join("other/.DS_Store/mine"), "x").unwrap();
+    fs::create_dir(fx.path("picked")).unwrap();
+    let picked = fx.write("picked/.DS_Store", b"x");
+    for format in DETAIL_FORMATS {
+        let name = format!("t.{}", format.extension());
+        let inputs = [src.clone(), picked.clone()];
+        let archive = fx.pack_own(&name, format, &inputs, None).unwrap();
+        let listing = list_archive(&archive, None).unwrap();
+        let mut names: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|e| e.path.trim_end_matches('/'))
+            .collect();
+        names.sort();
+        let expected = [
+            ".DS_Store",
+            "src",
+            "src/other",
+            "src/other/.DS_Store",
+            "src/other/.DS_Store/mine",
+            "src/sub",
+            "src/sub/.DS_Store.d",
+            "src/sub/a",
+        ];
+        assert_eq!(names, expected, "{format:?}");
+    }
+}
+
+#[test]
 fn unreadable_input_names_the_file_and_keeps_the_old_archive() {
     // Larger ZIP inputs are read while the archive is written, smaller ones before.
     let large = 17 * 1024 * 1024;
@@ -712,6 +752,30 @@ fn a_file_gets_the_date_that_it_has_when_it_is_read() {
             summary.skipped
         );
     }
+
+    // In a 7Z the dates of a whole block are needed before its first file is read.
+    let fx = Fixture::new();
+    let (a, b) = (fx.path("a.bin"), fx.path("b.bin"));
+    for path in [&a, &b] {
+        File::create(path).unwrap().set_len(LARGE).unwrap();
+        set_date(path, SystemTime::UNIX_EPOCH);
+    }
+    let archive = fx.path("t.7z");
+    let mut opts = create_opts(&archive, ArchiveFormat::SevenZ, &[a, b.clone()], None);
+    let settings = sevenz_defaults(CompressionLevel::Normal, 2 * LARGE);
+    opts.advanced = Some(SevenZAdvanced {
+        solid_block_size: 4 * LARGE,
+        ..settings
+    });
+    let (tracker, _) = act_mid_entry(move || set_date(&b, new));
+    let summary = create_archive(&opts, &tracker, &CancelToken::new()).unwrap();
+    assert_eq!(summary.skipped.len(), 1, "{:?}", summary.skipped);
+    assert_eq!(summary.skipped[0].path, "b.bin");
+    assert!(
+        summary.skipped[0].reason.contains("old date"),
+        "{:?}",
+        summary.skipped
+    );
 }
 
 fn make_pipe(path: &Path) {
@@ -2129,6 +2193,149 @@ fn a_wrong_password_for_the_old_zip_encryption_is_no_damage() {
     assert_error(&archive, "b", "right", is_wrong_password);
 }
 
+/// A preview cannot be cancelled, so it does not read a huge file to check the password.
+#[test]
+fn a_preview_reads_only_so_much_to_check_the_password() {
+    let fx = Fixture::new();
+    let large = fx.write("large.txt", b"text");
+    let file = fs::File::options().write(true).open(&large).unwrap();
+    file.set_len(33 << 20).unwrap();
+    let small = fx.write("small.txt", b"some data");
+    for with_small in [false, true] {
+        let inputs = if with_small {
+            vec![large.clone(), small.clone()]
+        } else {
+            vec![large.clone()]
+        };
+        let zip = fx.path(&format!("{with_small}.zip"));
+        let mut tool = Command::new("/usr/bin/zip");
+        tool.args(["-q", "-0", "-j", "-P", "right"])
+            .arg(&zip)
+            .args(&inputs);
+        assert!(tool.status().unwrap().success());
+        let sevenz = fx.path(&format!("{with_small}.7z"));
+        let mut opts = create_opts(&sevenz, ArchiveFormat::SevenZ, &inputs, Some("right"));
+        opts.level = CompressionLevel::Store;
+        let mut advanced = rustyrar_core::sevenz_defaults(opts.level, u64::MAX);
+        advanced.encrypt_names = false;
+        opts.advanced = Some(advanced);
+        create_archive(&opts, &ProgressTracker::noop("x"), &CancelToken::new()).unwrap();
+        for (archive, passwords) in [(&zip, 300), (&sevenz, 3)] {
+            let shown = preview_entry(archive, "large.txt", Some("right"));
+            // The small file can have another password, so it does not help.
+            let refused = |e: &RustyRarError| e.to_string().contains("extract it");
+            assert!(shown.as_ref().is_err_and(refused), "{archive:?}: {shown:?}");
+            // No noise, whatever the error is.
+            for i in 0..passwords {
+                let shown = preview_entry(archive, "large.txt", Some(&format!("wrong {i}")));
+                assert!(shown.is_err(), "{i}: {archive:?}");
+            }
+        }
+    }
+}
+
+/// The preview ends before the checksum of such a file.
+#[test]
+fn a_preview_of_a_large_stored_file_checks_the_password() {
+    let fx = Fixture::new();
+    let text = "some text\n".repeat(60_000);
+    let inputs = [fx.write("a.txt", text.as_bytes())];
+    let args = ["-q", "-0", "-P", "right", "t.zip", "a.txt"];
+    let tool = Command::new("/usr/bin/zip")
+        .args(args)
+        .current_dir(fx.tmp.path())
+        .status();
+    assert!(tool.unwrap().success());
+    let sevenz = fx.path("t.7z");
+    let mut opts = create_opts(&sevenz, ArchiveFormat::SevenZ, &inputs, Some("right"));
+    opts.level = CompressionLevel::Store;
+    let mut advanced = rustyrar_core::sevenz_defaults(opts.level, u64::MAX);
+    advanced.encrypt_names = false;
+    opts.advanced = Some(advanced);
+    create_archive(&opts, &ProgressTracker::noop("x"), &CancelToken::new()).unwrap();
+
+    for (archive, passwords) in [(fx.path("t.zip"), 1500), (sevenz, 5)] {
+        for i in 0..passwords {
+            let shown = preview_entry(&archive, "a.txt", Some(&format!("wrong {i}")));
+            assert!(
+                shown.as_ref().is_err_and(is_wrong_password),
+                "{i}: {archive:?}"
+            );
+        }
+        let shown = preview_entry(&archive, "a.txt", Some("right")).unwrap();
+        assert!(matches!(
+            shown,
+            PreviewContent::Text {
+                truncated: true,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_wrong_password_for_a_7z_with_readable_names_is_no_damage() {
+    let fx = Fixture::new();
+    let inputs = [fx.write("a", b"some data")];
+    for level in [CompressionLevel::Store, CompressionLevel::Normal] {
+        let archive = fx.path("own.7z");
+        let mut opts = create_opts(&archive, ArchiveFormat::SevenZ, &inputs, Some("right"));
+        opts.level = level;
+        let mut advanced = rustyrar_core::sevenz_defaults(level, u64::MAX);
+        advanced.encrypt_names = false;
+        opts.advanced = Some(advanced);
+        create_archive(&opts, &ProgressTracker::noop("create"), &CancelToken::new()).unwrap();
+        for i in 0..20 {
+            assert_error(&archive, "a", &format!("wrong {i}"), is_wrong_password);
+        }
+    }
+}
+
+#[test]
+fn a_7z_password_error_comes_before_any_change() {
+    let fx = Fixture::new();
+    // Without 4 bytes to check, a checksum would match by chance for one wrong password in 256.
+    for (a, b) in [
+        ("", "some data"),
+        ("", "tiny"),
+        ("four", "five"),
+        ("some data", "x"),
+    ] {
+        let inputs = [fx.write("a", a.as_bytes()), fx.write("b", b.as_bytes())];
+        for (level, encrypt_names) in [
+            (CompressionLevel::Store, false),
+            (CompressionLevel::Normal, false),
+            (CompressionLevel::Normal, true),
+        ] {
+            let archive = fx.path("own.7z");
+            let mut opts = create_opts(&archive, ArchiveFormat::SevenZ, &inputs, Some("right"));
+            opts.level = level;
+            let mut advanced = rustyrar_core::sevenz_defaults(level, u64::MAX);
+            advanced.encrypt_names = encrypt_names;
+            opts.advanced = Some(advanced);
+            let tracker = ProgressTracker::noop("create");
+            create_archive(&opts, &tracker, &CancelToken::new()).unwrap();
+            assert_password_comes_first(&archive, 3);
+        }
+    }
+
+    // A block that needs no password, before the one that does.
+    let mixed = fx.path("mixed.7z");
+    let mut writer = sevenz_rust2::ArchiveWriter::create(&mixed).unwrap();
+    writer.set_encrypt_header(false);
+    let entry = sevenz_rust2::ArchiveEntry::new_file;
+    writer
+        .push_archive_entry(entry("a"), Some(&b"open"[..]))
+        .unwrap();
+    let aes = sevenz_rust2::encoder_options::AesEncoderOptions::new("right".into());
+    writer.set_content_methods(vec![aes.into(), sevenz_rust2::EncoderMethod::LZMA2.into()]);
+    writer
+        .push_archive_entry(entry("b"), Some(&b"locked"[..]))
+        .unwrap();
+    writer.finish().unwrap();
+    assert_password_comes_first(&mixed, 3);
+}
+
 // ---- ZIP ----
 
 #[test]
@@ -3364,4 +3571,67 @@ fn an_unwanted_entry_of_a_solid_rar_can_be_paused_and_cancelled() {
         );
     });
     assert!(!fx.out().exists());
+}
+
+/// Reading all of a large encrypted file takes a while, and the numbers stand still.
+#[test]
+fn checking_the_password_is_a_phase_of_its_own() {
+    let fx = Fixture::new();
+    let plain = fx.write("plain.rar", &rar5(&[RarEntry::file("a", b"text")]));
+    let mut archives = vec![(plain, None)];
+    archives.push((
+        fx.write("t.rar", &rar5(&[RarEntry::locked("a")])),
+        Some("right"),
+    ));
+    let names = SevenZAdvanced {
+        encrypt_names: false,
+        ..sevenz_defaults(CompressionLevel::Fast, 9)
+    };
+    for (name, format, password) in [
+        ("t.zip", ArchiveFormat::Zip, Some("right")),
+        ("t.7z", ArchiveFormat::SevenZ, Some("right")),
+        ("plain.zip", ArchiveFormat::Zip, None),
+        ("plain.7z", ArchiveFormat::SevenZ, None),
+    ] {
+        let input = fx.write("a", b"some data");
+        let mut opts = create_opts(&fx.path(name), format, &[input], password);
+        opts.advanced = Some(names.clone());
+        let tracker = ProgressTracker::noop("create");
+        let summary = create_archive(&opts, &tracker, &CancelToken::new()).unwrap();
+        archives.push((summary.output_path, password));
+    }
+    for (archive, password) in archives {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let tracker = ProgressTracker::new("extract", 0, 0, move |event| {
+            seen.lock().unwrap().push(event)
+        });
+        extract_archive_with(
+            &fx.opts(&archive, password),
+            1,
+            &tracker,
+            &CancelToken::new(),
+            None,
+        )
+        .unwrap();
+        let events = events.lock().unwrap();
+        let phases: Vec<_> = events.iter().map(|event| event.phase).collect();
+        let is_first = phases.first() == Some(&Some(ProgressPhase::CheckingPassword));
+        assert_eq!(
+            is_first,
+            password.is_some(),
+            "{}: {phases:?}",
+            archive.display()
+        );
+        assert!(phases.iter().skip(1).all(Option::is_none), "{phases:?}");
+        // Other events look as they did before.
+        let json = serde_json::to_value(events.last().unwrap()).unwrap();
+        assert!(json.get("phase").is_none(), "{json}");
+        if is_first {
+            assert_eq!(
+                serde_json::to_value(&events[0]).unwrap()["phase"],
+                "checking_password"
+            );
+        }
+    }
 }

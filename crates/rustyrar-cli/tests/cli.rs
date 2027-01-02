@@ -1,4 +1,4 @@
-//! The command-line tool: what it says about skipped entries, and Ctrl-C.
+//! The command-line tool: its 7Z settings, and what it says about skipped entries.
 #![cfg(unix)]
 
 use std::fs;
@@ -42,6 +42,67 @@ fn skipped_entries_are_printed() {
     );
     let printed = stderr(dir, &["extract", "t.7z", "-o", "out"]);
     assert!(printed.contains("\nnote: src/outside: "), "{printed}");
+}
+
+#[test]
+fn settings_for_7z_are_used() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("name.txt"), "text ".repeat(1000)).unwrap();
+    let settings = ["--dictionary", "1M", "--word", "64", "--solid-block", "0"];
+    let create = ["create", "t.7z", "name.txt", "--level", "ultra", "-p", "pw"];
+    stderr(
+        dir,
+        &[&create[..], &settings, &["--no-encrypt-names"]].concat(),
+    );
+    let listed = String::from_utf8(run(dir, &["list", "t.7z"]).stdout).unwrap();
+    assert!(listed.contains("name.txt"), "{listed}");
+    stderr(dir, &create);
+    assert!(!run(dir, &["list", "t.7z"]).status.success());
+
+    for (args, name) in [
+        (
+            ["create", "u.7z", "name.txt", "--dictionary", "1"],
+            "dictionary size",
+        ),
+        (
+            ["create", "u.7z", "name.txt", "--dictionary", "8G"],
+            "dictionary size",
+        ),
+        (["create", "u.7z", "name.txt", "--word", "500"], "word size"),
+        (
+            ["create", "u.zip", "name.txt", "--word", "64"],
+            "only for 7z",
+        ),
+    ] {
+        let out = run(dir, &args);
+        let printed = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && printed.contains(name),
+            "{args:?}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn settings_that_store_ignores_are_reported() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("a"), "a").unwrap();
+    let create = ["create", "t.7z", "a", "--level", "store"];
+    let printed = stderr(dir, &[&create[..], &["--word", "64"]].concat());
+    assert!(
+        printed.contains("note: --word has no effect with --level store\n"),
+        "{printed}"
+    );
+    let both = ["--dictionary", "1M", "--word", "64"];
+    let printed = stderr(dir, &[&create[..], &both].concat());
+    assert!(
+        printed.contains("note: --dictionary and --word have no effect with"),
+        "{printed}"
+    );
+    let printed = stderr(dir, &[&create[..], &["--solid-block", "1M"]].concat());
+    assert!(!printed.contains("note: "), "{printed}");
 }
 
 #[test]

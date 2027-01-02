@@ -14,10 +14,11 @@ use thiserror::Error;
 
 pub use detect::{archive_folder_stem, detect_by_extension, detect_format};
 pub use extract_out::{ConflictHandler, EntryMeta, Extractor, OutFile, ReplaceCheck};
+pub use formats::sevenz_plan::sevenz_defaults;
 pub use model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, ConflictChoice,
     CreateOptions, ExtractOptions, ExtractTarget, ExtractedEntry, LeftFile, LinkKind, NameEncoding,
-    OperationSummary, PreviewContent, SkippedEntry, TestSummary,
+    OperationSummary, PreviewContent, SevenZAdvanced, SkippedEntry, TestSummary,
 };
 pub use ops::{
     add_entries_to_archive, create_archive, extract_archive, extract_archive_checked,
@@ -29,8 +30,8 @@ pub use progress::{CancelToken, MIN_EVENT_GAP, ProgressEvent, ProgressPhase, Pro
 pub use security::{has_hidden_direction, normalize_archive_entry_path, visible_name};
 pub use volume::{
     MIN_VOLUME_SIZE, MultiVolumeReader, MultiVolumeWriter, VolumeKind, VolumeSet,
-    format_volume_size, parse_volume_size, resolve_volume_set, strip_split_output_suffix,
-    strip_volume_suffix,
+    format_volume_size, parse_size, parse_volume_size, resolve_volume_set,
+    strip_split_output_suffix, strip_volume_suffix,
 };
 
 /// The name of every thread that this crate starts.

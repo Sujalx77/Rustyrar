@@ -79,9 +79,12 @@ Right-click any archive in Windows Explorer and choose **Extract Here**, **Extra
 
 ## Files That Can Be Left
 
-RustyRAR writes a new archive beside its final place and moves it there when it is complete. After an error or a cancel the unfinished file is removed. If RustyRAR or the computer stops in the middle, a hidden file with a name like **`.rustyrar-….tmp`** can stay in the folder of the archive. Its size can be that of the whole archive, and RustyRAR never removes it later.
+RustyRAR writes a new archive, or a new version of one, beside its final place and moves it there when it is complete. After an error or a cancel the unfinished file is removed. If RustyRAR or the computer stops in the middle, a hidden file with a name like **`.rustyrar-….tmp`** can stay in the folder of the archive. Its size can be that of the whole archive, and RustyRAR never removes it later.
 
-Look inside before you delete such a file. It can hold the only copy of an older file of yours that was being replaced.
+- **After adding to an archive:** the archive is as it was before, and you can delete the file.
+- **In any other case:** look inside before you delete it. It can hold the only copy of an older file of yours that was being replaced.
+
+If you add to an archive that has a second name through a hard link, only the name that you used gets the new version.
 
 ## Desktop vs CLI
 
@@ -100,6 +103,20 @@ rustyrar.exe list old.zip --encoding shift-jis
 rustyrar.exe utf8-names old.zip new.zip
 ```
 
+`--level ultra` makes the smallest `.7z`, slower and with more memory; other formats treat it like `maximum`. These `create` options are for 7Z only, and what you leave out comes from the level:
+
+| Option | Meaning |
+| --- | --- |
+| `--dictionary <SIZE>` | Dictionary size, from 64K to 768M |
+| `--word <LENGTH>` | Word size, from 8 to 273 |
+| `--solid-block <SIZE>` | How much is compressed together (e.g. 256M); 0 compresses every file on its own |
+| `--no-encrypt-names` | Leave the file names readable when a password is set |
+
+```powershell
+rustyrar.exe create small.7z .\folder --level ultra
+rustyrar.exe create small.7z .\folder --dictionary 128M --word 128 --solid-block 1G
+```
+
 ## Workspace Layout
 
 ```text
@@ -107,6 +124,7 @@ crates/rustyrar-core   Standalone Rust archive, encryption & security engine
 crates/rustyrar-cli    Standalone command-line tool (rustyrar.exe)
 desktop/               Tauri v2 + React + TypeScript + Tailwind + shadcn/ui + GSAP GUI
 scripts/               NSIS Windows installer & HKCU context menu scripts
+scripts/bench-7z.sh    Compare Ultra 7Z sizes with 7-Zip's best (needs 7z)
 design-system/         Color, spacing, and typography tokens
 docs/                  Brand guidelines
 ```
