@@ -1067,6 +1067,11 @@ pub fn text_field(
             .hint_text(egui::RichText::new(hint).color(p.sub))
             .desired_width(inner.width()),
     );
+    // As in other password fields, an input method gets no keys while the text is hidden. It would
+    // show what is typed, and it takes the first Enter for itself. Shown text can use it.
+    if hide && resp.has_focus() {
+        ui.output_mut(|o| o.ime = None);
+    }
     if resp.has_focus() {
         let line = Rect::from_min_max(
             pos2(rect.left() + 2.0, rect.bottom() - 2.0),
@@ -1075,6 +1080,27 @@ pub fn text_field(
         ui.painter().rect_filled(line, Rounding::same(1.0), ACCENT);
     }
     resp
+}
+
+#[cfg(test)]
+#[test]
+fn a_hidden_password_does_not_use_an_input_method() {
+    let uses_it = |mut visible: bool| {
+        let ctx = egui::Context::default();
+        let mut value = String::new();
+        let mut output = egui::FullOutput::default();
+        for _ in 0..3 {
+            output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let secret = Some((&mut visible, "Show password"));
+                    text_field(ui, &palette(true), &mut value, "", 200.0, secret).request_focus();
+                });
+            });
+        }
+        output.platform_output.ime.is_some()
+    };
+    assert!(!uses_it(false));
+    assert!(uses_it(true));
 }
 
 #[cfg(all(windows, test))]
