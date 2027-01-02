@@ -660,6 +660,8 @@ enum PasswordRetry {
         overwrite: bool,
     },
     Test(PathBuf),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Drag(PathBuf),
     Preview {
         archive: PathBuf,
     },
@@ -851,6 +853,9 @@ struct RustyRarApp {
     drag_out_active: bool,
     /// True when the request came from a row drag, not from Copy or Ctrl+C.
     drag_out_wants_drag: bool,
+    /// For the password prompt.
+    #[cfg(windows)]
+    drag_out_archive: Option<PathBuf>,
     /// Windows got the mouse button release that ended a drag, so the window still has to hear of it.
     #[cfg(windows)]
     missed_release: bool,
@@ -982,6 +987,8 @@ impl RustyRarApp {
             quick_close_delay_secs: Self::load_quick_close_delay(),
             drag_out_active: false,
             drag_out_wants_drag: false,
+            #[cfg(windows)]
+            drag_out_archive: None,
             #[cfg(windows)]
             missed_release: false,
             open_rx: None,
@@ -1237,6 +1244,7 @@ impl RustyRarApp {
                 overwrite,
             } => self.start_extract(archive, target, entries, overwrite),
             PasswordRetry::Test(path) => self.start_test(path),
+            PasswordRetry::Drag(_) => self.toast = Some("Drag again to take out the files.".to_owned()),
             PasswordRetry::Preview { archive: _ } => {
                 // Re-run the preview with the typed password.
                 self.preview_path = None;
@@ -1259,6 +1267,7 @@ impl RustyRarApp {
     fn password_fields(ui: &mut egui::Ui, p: &Palette, lang: Language, prompt: &mut PasswordPrompt) -> bool {
         let (PasswordRetry::Open(path)
         | PasswordRetry::Test(path)
+        | PasswordRetry::Drag(path)
         | PasswordRetry::Extract { archive: path, .. }
         | PasswordRetry::Preview { archive: path }) = &prompt.retry;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1638,6 +1647,7 @@ impl RustyRarApp {
         self.cancel = CancelToken::new();
         self.drag_out_active = true;
         self.drag_out_wants_drag = wants_drag;
+        self.drag_out_archive = Some(archive_path.clone());
         let cancel = self.cancel.clone();
         let shared = self.shared.clone();
         let password = if self.archive_password.is_empty() { None } else { Some(self.archive_password.clone()) };
@@ -1645,10 +1655,7 @@ impl RustyRarApp {
         // Zip bomb check.
         if let Some(ratio) = self.zip_bomb_ratio(&archive_path) {
             self.drag_out_active = false;
-            let mut s = self.shared.lock().unwrap();
-            s.status = format!("Possible zip bomb ({}:1). Drag aborted.", ratio);
-            s.had_error = true;
-            s.done = true;
+            self.last_error = Some(format!("Possible zip bomb ({ratio}:1). Drag aborted."));
             return;
         }
         let lang = self.language;
@@ -1727,8 +1734,9 @@ impl RustyRarApp {
         }
         let Some(files) = files else {
             self.drag_out_active = false;
-            // The extraction failed. Its error is already in the status line.
-            self.toast = Some(status);
+            // A drag cannot go on after a password was typed, so it has to start again.
+            let retry = self.drag_out_archive.take().map(PasswordRetry::Drag);
+            self.handle_op_error(status, retry);
             return;
         };
         // Start OLE drag immediately while the primary button is still held.
