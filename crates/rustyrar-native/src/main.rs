@@ -825,6 +825,8 @@ struct RustyRarApp {
     extract_dest: String,
     extract_overwrite: bool,
     extract_new_folder: bool,
+    /// Open the destination folder in the file manager when an extract succeeds.
+    open_after_extract: bool,
 
     // Settings modal
     show_settings: bool,
@@ -946,6 +948,7 @@ impl RustyRarApp {
             extract_dest: String::new(),
             extract_overwrite: true,
             extract_new_folder: false,
+            open_after_extract: Self::load_open_after_extract(),
 
             show_settings: false,
             settings_error: None,
@@ -1844,6 +1847,10 @@ impl RustyRarApp {
         Self::load_settings().get("show_folders").and_then(|v| v.as_bool()).unwrap_or(true)
     }
 
+    fn load_open_after_extract() -> bool {
+        Self::load_settings().get("open_after_extract").and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
     fn load_language() -> Language {
         Self::load_settings()
             .get("language")
@@ -2327,6 +2334,12 @@ impl RustyRarApp {
                         Some(unmarked) => Some(add_warning(unmarked, skipped)),
                         None => skipped,
                     };
+                    if self.open_after_extract {
+                        if let Some(PasswordRetry::Extract { archive, target, .. }) = &self.last_op {
+                            let dir = rustyrar_core::resolve_extract_destination(archive, target);
+                            open_folder(&dir);
+                        }
+                    }
                 }
                 OpResult::Extract(Err(e), unmarked) => {
                     let retry = self.last_op.take();
@@ -4631,6 +4644,15 @@ impl RustyRarApp {
             section(ui, i18n::tr_ui(lang, "Options:"));
             ui.checkbox(&mut self.extract_overwrite, i18n::tr_ui(lang, "Overwrite existing files"));
             ui.checkbox(&mut self.extract_new_folder, i18n::tr_ui(lang, "Extract to new folder"));
+            if ui
+                .checkbox(
+                    &mut self.open_after_extract,
+                    i18n::tr_ui(lang, "Open destination folder after extraction"),
+                )
+                .changed()
+            {
+                Self::save_setting("open_after_extract", serde_json::json!(self.open_after_extract));
+            }
             let ready = !busy && !self.extract_dest.trim().is_empty();
             mica::dialog_footer(ui, p, |ui| {
                 cancel |= mica::button(ui, p, i18n::tr_ui(lang, "Cancel"), None, Kind::Normal, true, 112.0).clicked();
@@ -5246,6 +5268,25 @@ fn files_to_drag(paths: Vec<PathBuf>, skip_empty_folder: bool) -> Vec<PathBuf> {
 }
 
 /// Files that were extracted before an error or a cancel can remain, so both texts are needed.
+/// Shows a folder in the system file manager.
+fn open_folder(dir: &std::path::Path) {
+    if !dir.is_dir() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(dir).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
 fn add_warning(message: String, warning: Option<String>) -> String {
     match warning {
         Some(warning) => format!("{message}. {warning}"),

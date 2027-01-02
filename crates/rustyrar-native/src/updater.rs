@@ -188,27 +188,32 @@ pub fn download_and_launch_installer(
         .map_err(|e| format!("update download failed: {e}"))?;
 
     let mut reader = resp.into_reader();
-    let mut file = std::fs::File::create(&dest)
-        .map_err(|e| format!("cannot create the update file: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("update download failed: {e}"))?;
-        if n == 0 {
-            break;
+    let actual = {
+        let mut file = std::fs::File::create(&dest)
+            .map_err(|e| format!("cannot create the update file: {e}"))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("update download failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("cannot write the update file: {e}"))?;
+            hasher.update(&buf[..n]);
         }
-        file.write_all(&buf[..n])
+        file.flush()
             .map_err(|e| format!("cannot write the update file: {e}"))?;
-        hasher.update(&buf[..n]);
-    }
-    file.flush()
-        .map_err(|e| format!("cannot write the update file: {e}"))?;
+        // Close the file before the installer is started. Windows does not start an
+        // executable while this process still has a write handle on it.
+        drop(file);
+        format!("{:x}", hasher.finalize())
+    };
     if !dest.is_file() {
         return Err("update download failed: the file is missing".to_owned());
     }
-    let actual = format!("{:x}", hasher.finalize());
 
     // Check the file against the published SHA-256 before it runs.
     if let Some(url) = checksums_url {
@@ -229,11 +234,35 @@ pub fn download_and_launch_installer(
         }
     }
 
-    // Start the installer with its normal windows. The user sees every step.
-    Command::new(&dest)
-        .spawn()
+    // Start the installer with its normal windows. The user sees every step. A virus
+    // scanner can keep the new file busy for a short time, so try again when Windows
+    // says that the file is in use.
+    start_with_retry(|| Command::new(&dest).spawn())
         .map_err(|e| format!("cannot start the installer: {e}"))?;
     Ok(dest)
+}
+
+/// Windows error for a file that another process still has open.
+#[cfg(windows)]
+const FILE_IN_USE: i32 = 32;
+#[cfg(windows)]
+const START_ATTEMPTS: usize = 5;
+#[cfg(windows)]
+const START_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+/// Runs `start`. It tries again when Windows says that the file is in use.
+#[cfg(windows)]
+fn start_with_retry<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut attempt = 1;
+    loop {
+        match start() {
+            Err(e) if e.raw_os_error() == Some(FILE_IN_USE) && attempt < START_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(START_RETRY_DELAY);
+            }
+            other => return other,
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -278,5 +307,36 @@ mod tests {
         assert!(is_newer("v1.0.0", "0.9.9"));
         assert!(!is_newer("0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.9", "0.2.0"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_start_retries_while_the_file_is_in_use() {
+        let mut tries = 0;
+        let ok = start_with_retry(|| {
+            tries += 1;
+            if tries < 3 {
+                Err(std::io::Error::from_raw_os_error(FILE_IN_USE))
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(ok.unwrap(), 3);
+
+        let mut tries = 0;
+        let err = start_with_retry(|| -> std::io::Result<()> {
+            tries += 1;
+            Err(std::io::Error::from_raw_os_error(FILE_IN_USE))
+        });
+        assert_eq!(tries, START_ATTEMPTS);
+        assert_eq!(err.unwrap_err().raw_os_error(), Some(FILE_IN_USE));
+
+        let mut tries = 0;
+        let err = start_with_retry(|| -> std::io::Result<()> {
+            tries += 1;
+            Err(std::io::Error::from_raw_os_error(2))
+        });
+        assert_eq!(tries, 1);
+        assert_eq!(err.unwrap_err().raw_os_error(), Some(2));
     }
 }
