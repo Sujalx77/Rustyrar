@@ -1609,6 +1609,8 @@ impl RustyRarApp {
         if self.drag_out_active {
             return;
         }
+        // The status line shows an error before the message about this drag.
+        self.last_error = None;
         let mut temp_dir = std::env::temp_dir().join("RustyRAR").join("drag").join(std::process::id().to_string());
         let _ = std::fs::remove_dir_all(&temp_dir);
         if let Some(folder) = &folder {
