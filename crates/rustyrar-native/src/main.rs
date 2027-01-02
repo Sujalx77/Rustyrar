@@ -6,6 +6,7 @@ mod delete_source;
 #[cfg(windows)]
 mod drag_out;
 mod dialogs;
+mod folder_tree;
 mod i18n;
 #[cfg(target_os = "macos")]
 mod macos_open;
@@ -26,6 +27,7 @@ use rustyrar_core::{
     OperationSummary, PreviewContent, ProgressTracker, RustyRarError, TestSummary, SkippedEntry,
 };
 use delete_source::Sources;
+use folder_tree::FolderTree;
 use i18n::Language;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -169,6 +171,7 @@ enum Action {
     SaveUtf8Copy,
     Find,
     Info,
+    Folders,
     Settings,
     ClearView,
     #[cfg(windows)]
@@ -757,6 +760,7 @@ struct RustyRarApp {
     applied_theme: Option<(bool, Option<egui::Theme>)>,
     backdrop: mica::Backdrop,
     show_details: bool,
+    show_folders: bool,
     quick_title: String,
     language: Language,
     mode: LaunchMode,
@@ -770,6 +774,8 @@ struct RustyRarApp {
     name_encoding: NameEncoding,
     /// Encoding of the archive that is being read. It belongs to `listing` only after a success.
     open_encoding: NameEncoding,
+    /// The folders of `listing`.
+    folders: FolderTree,
     current_dir: String,
     /// Text of the editable part of the address bar (folder inside the archive).
     path_input: String,
@@ -886,6 +892,7 @@ impl RustyRarApp {
             applied_theme: None,
             backdrop: mica::Backdrop::new(cc, true),
             show_details: false,
+            show_folders: Self::load_show_folders(),
             quick_title: String::new(),
             language: Self::load_language(),
             mode: mode.clone(),
@@ -894,6 +901,7 @@ impl RustyRarApp {
             disguised_names: 0,
             name_encoding: NameEncoding::Auto,
             open_encoding: NameEncoding::Auto,
+            folders: FolderTree::default(),
             current_dir: String::new(),
             path_input: String::new(),
             archive_password: String::new(),
@@ -1181,6 +1189,7 @@ impl RustyRarApp {
             .iter()
             .filter(|e| rustyrar_core::has_hidden_direction(&e.path))
             .count();
+        self.folders = FolderTree::new(&listing.entries);
         self.listing = Some(listing);
         self.name_encoding = self.open_encoding;
         self.current_dir.clear();
@@ -1555,25 +1564,61 @@ impl RustyRarApp {
         });
     }
 
+    /// Takes out the selected rows, or all files if there are none.
     #[cfg(windows)]
     fn start_drag_out(&mut self, archive_path: PathBuf, wants_drag: bool) {
-        // One drag at a time: a second request would replace the cancel token.
-        if self.drag_out_active {
-            return;
-        }
         let entries: Vec<String> = if self.selected.is_empty() {
             self.listing.as_ref().map(|l| l.entries.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect()).unwrap_or_default()
         } else {
             self.selected.iter().cloned().collect()
         };
         if entries.is_empty() { return; }
-        let temp_dir = std::env::temp_dir().join("RustyRAR").join("drag").join(std::process::id().to_string());
+        self.start_drag_out_of(archive_path, entries, None, wants_drag);
+    }
+
+    /// Takes out one folder of the archive, or all of it for an empty `dir`. That is always one item
+    /// for the target: what is at the top, or a new folder if there are several things.
+    #[cfg(windows)]
+    fn start_folder_drag(&mut self, archive_path: PathBuf, dir: String) {
+        if !dir.is_empty() {
+            self.start_drag_out_of(archive_path, vec![dir], None, true);
+        } else if let Some(listing) = self.listing.as_ref().filter(|l| !l.entries.is_empty()) {
+            let (entries, folder) = match folder_tree::only_top_item(&listing.entries) {
+                Some(top) => (vec![top], None),
+                None => (Vec::new(), Some(rustyrar_core::archive_folder_stem(&archive_path))),
+            };
+            self.start_drag_out_of(archive_path, entries, folder, true);
+        }
+    }
+
+    /// With a `folder`, that is what the target gets, with `entries` in it. No entries means all.
+    #[cfg(windows)]
+    fn start_drag_out_of(
+        &mut self,
+        archive_path: PathBuf,
+        entries: Vec<String>,
+        folder: Option<String>,
+        wants_drag: bool,
+    ) {
+        // One drag at a time: a second request would replace the cancel token.
+        if self.drag_out_active {
+            return;
+        }
+        let mut temp_dir = std::env::temp_dir().join("RustyRAR").join("drag").join(std::process::id().to_string());
         let _ = std::fs::remove_dir_all(&temp_dir);
+        if let Some(folder) = &folder {
+            temp_dir.push(folder);
+        }
         let _ = std::fs::create_dir_all(&temp_dir);
 
-        let disk_paths: Vec<PathBuf> = match entries
+        let paths = entries
             .iter()
-            .map(|e| rustyrar_core::normalize_archive_entry_path(e).map(|path| temp_dir.join(path)))
+            .map(|e| rustyrar_core::normalize_archive_entry_path(e).map(|path| temp_dir.join(path)));
+        let disk_paths: Vec<PathBuf> = match folder
+            .is_some()
+            .then(|| Ok(temp_dir.clone()))
+            .into_iter()
+            .chain(paths)
             .collect::<Result<Vec<_>, _>>()
         {
             Ok(paths) => paths,
@@ -1762,6 +1807,10 @@ impl RustyRarApp {
     fn save_favourites(paths: &[PathBuf]) {
         let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
         Self::save_setting("favourites", serde_json::json!(list));
+    }
+
+    fn load_show_folders() -> bool {
+        Self::load_settings().get("show_folders").and_then(|v| v.as_bool()).unwrap_or(true)
     }
 
     fn load_language() -> Language {
@@ -2657,6 +2706,7 @@ impl RustyRarApp {
     fn go_to_dir(&mut self, dir: String) {
         self.current_dir = dir;
         self.path_input = self.current_dir.clone();
+        self.folders.reveal(&self.current_dir);
         self.selected.clear();
         self.select_anchor = None;
     }
@@ -2718,6 +2768,10 @@ impl RustyRarApp {
             }
             (Action::Find, Some(_)) => ctx.memory_mut(|m| m.request_focus(Id::new(FILTER_ID))),
             (Action::Info, Some(_)) => self.show_details = !self.show_details,
+            (Action::Folders, _) => {
+                self.show_folders = !self.show_folders;
+                Self::save_setting("show_folders", serde_json::json!(self.show_folders));
+            }
             (Action::Settings, _) => self.show_settings = true,
             (Action::ClearView, _) => {
                 self.listing = None;
@@ -2910,6 +2964,99 @@ impl RustyRarApp {
         if let Some(dir) = go {
             self.go_to_dir(dir);
         }
+    }
+
+    /// Left pane: the archive and its folders. A click shows a folder in the file list. Returns the
+    /// folder that is dragged, which is empty for the whole archive.
+    fn draw_folders(&mut self, ui: &mut egui::Ui, p: &Palette, l: &ArchiveListing, ready: bool) -> Option<String> {
+        const ROW: f32 = 30.0;
+        const INDENT: f32 = 14.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let rows = self.folders.rows();
+        // The first row is the archive.
+        let wanted = self.folders.take_wanted().and_then(|dir| {
+            if dir.is_empty() {
+                return Some(0);
+            }
+            rows.iter().position(|&i| self.folders.get(i).path == dir).map(|row| row + 1)
+        });
+        let archive = l.archive_path.file_name().unwrap_or(l.archive_path.as_os_str()).to_string_lossy();
+        let (mut go, mut drag, mut toggle) = (None, None, None);
+        ScrollArea::vertical()
+            .id_salt(("folders_scroll", &l.archive_path))
+            .auto_shrink([false; 2])
+            .show_rows(ui, ROW, rows.len() + 1, |ui, range| {
+                if let Some(row) = wanted {
+                    let top = ui.max_rect().top() + (row as f32 - range.start as f32) * ROW;
+                    let rect = Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(1.0, ROW));
+                    ui.scroll_to_rect(rect, None);
+                }
+                for line in range {
+                    let folder = line.checked_sub(1).map(|row| rows[row]);
+                    let (path, name, depth) = match folder.map(|i| self.folders.get(i)) {
+                        Some(f) => (f.path.as_str(), f.name(), f.depth + 1),
+                        None => ("", archive.as_ref(), 0),
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+                    let is_current = path == self.current_dir && self.filter.trim().is_empty();
+                    let name = rustyrar_core::visible_name(name);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_current, name.as_ref())
+                    });
+                    let back = rect.shrink2(vec2(4.0, 1.0));
+                    if is_current {
+                        ui.painter().rect_filled(back, Rounding::same(5.0), p.selected);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(back, Rounding::same(5.0), p.button);
+                    }
+
+                    // Deep folders still need room for their names.
+                    let indent = (depth as f32 * INDENT).min(rect.width() / 2.0);
+                    let mut cell = rect.shrink2(vec2(8.0, 0.0));
+                    cell.min.x += indent;
+                    let arrow = folder.filter(|&i| self.folders.has_folders(i)).map(|i| {
+                        let center = pos2(cell.left() + 6.0, cell.center().y);
+                        let icon = if self.folders.is_open(i) { Icon::Opened } else { Icon::Closed };
+                        mica::icon(ui.painter(), center, 12.0, icon, p.sub);
+                        (i, Rect::from_center_size(center, vec2(20.0, ROW)))
+                    });
+                    if folder.is_some() {
+                        cell.min.x += 16.0;
+                    }
+                    let (glyph, tint) = if folder.is_some() { (Icon::Folder, p.icon) } else { (Icon::File, p.sub) };
+                    mica::icon(ui.painter(), cell.left_center() + vec2(8.0, 0.0), 16.0, glyph, tint);
+                    cell.min.x += 24.0;
+                    let text = rtl::display(&name);
+                    let font = FontId::proportional(13.0);
+                    let used = mica::painted_text_in(ui, cell, text.clone(), font, p.text, Align2::LEFT_CENTER);
+
+                    let on_arrow = arrow.filter(|(_, rect)| {
+                        resp.interact_pointer_pos().is_some_and(|pos| rect.contains(pos))
+                    });
+                    if let Some((i, _)) = on_arrow.filter(|_| resp.clicked()) {
+                        toggle = Some(i);
+                    } else if let Some((i, _)) = arrow.filter(|_| resp.double_clicked()) {
+                        toggle = Some(i);
+                    } else if resp.clicked() {
+                        go = Some(path.to_owned());
+                    }
+                    if ready && resp.drag_started_by(egui::PointerButton::Primary) {
+                        drag = Some(path.to_owned());
+                    }
+                    if used > cell.width() - 10.0 {
+                        resp.on_hover_text_at_pointer(text.into_owned());
+                    }
+                }
+            });
+        if let Some(i) = toggle {
+            self.folders.toggle(i);
+        }
+        if let Some(dir) = go {
+            // With a filter, the list shows all folders at once.
+            self.filter.clear();
+            self.go_to_dir(dir);
+        }
+        drag
     }
 
     /// Encoding of the file names, for an archive that does not say it.
@@ -3349,6 +3496,25 @@ impl RustyRarApp {
                 });
         }
 
+        let mut drag_folder: Option<String> = None;
+        let show_folders = self.show_folders && wide;
+        if let Some(l) = listing.as_ref().filter(|_| show_folders) {
+            // The file list keeps room for its most important columns.
+            let details = if self.show_details { 300.0 } else { 0.0 };
+            let widest = (ctx.screen_rect().width() - details - 400.0).clamp(160.0, 480.0);
+            egui::SidePanel::left("folders")
+                .default_width(220.0)
+                .width_range(160.0..=widest)
+                .frame(Frame::none().fill(fill).inner_margin(Margin { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 }))
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    card.inner_margin(Margin::symmetric(0.0, 4.0)).show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        drag_folder = self.draw_folders(ui, &p, l, ready);
+                    });
+                });
+        }
+
         egui::CentralPanel::default()
             .frame(Frame::none().fill(fill).inner_margin(Margin::symmetric(12.0, 0.0)))
             .show(ctx, |ui| {
@@ -3368,6 +3534,14 @@ impl RustyRarApp {
         if let Some(a) = action {
             self.run_action(ctx, a);
         }
+        #[cfg(windows)]
+        if let Some(dir) = drag_folder
+            && let Some(archive) = self.listing.as_ref().map(|l| l.archive_path.clone())
+        {
+            self.start_folder_drag(archive, dir);
+        }
+        #[cfg(not(windows))]
+        let _ = drag_folder;
 
         if self.password_prompt.is_some() {
             self.password_dialog(ctx, &p);
@@ -3815,6 +3989,10 @@ impl RustyRarApp {
                 if ui.add_enabled(has_listing, egui::Button::new(i18n::tr_ui(lang, "Info"))).clicked() {
                     action = Some(Action::Info); ui.close_menu();
                 }
+                let folders = egui::SelectableLabel::new(self.show_folders, i18n::tr_ui(lang, "Folders"));
+                if ui.add_enabled(has_listing && wide, folders).clicked() {
+                    action = Some(Action::Folders); ui.close_menu();
+                }
                 ui.separator();
                 if ui.add_enabled(ready, egui::Button::new(i18n::tr_ui(lang, "Save UTF-8 Copy"))).clicked() {
                     action = Some(Action::SaveUtf8Copy); ui.close_menu();
@@ -3874,7 +4052,7 @@ impl RustyRarApp {
         if let Some(path) = open_fav {
             self.open_archive(path);
         }
-        let _ = (busy, wide);
+        let _ = busy;
         action
     }
 
@@ -5145,7 +5323,7 @@ fn build_dir_view(entries: &[ArchiveEntry], current_dir: &str, filter_lower: &st
 mod followup_tests {
     use super::*;
 
-    fn entry(path: &str, is_dir: bool) -> ArchiveEntry {
+    pub(crate) fn entry(path: &str, is_dir: bool) -> ArchiveEntry {
         ArchiveEntry {
             path: path.to_owned(),
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),

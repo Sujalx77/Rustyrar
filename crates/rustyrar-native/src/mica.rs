@@ -449,6 +449,8 @@ pub enum Icon {
     Eye,
     Remove,
     Up,
+    Opened,
+    Closed,
 }
 
 /// Draws a line icon on a 16 × 16 grid.
@@ -542,6 +544,8 @@ pub fn icon(painter: &egui::Painter, center: Pos2, size: f32, icon: Icon, color:
             line(&[(8.0, 13.0), (8.0, 3.2)]);
             line(&[(4.0, 7.0), (8.0, 3.0), (12.0, 7.0)]);
         }
+        Icon::Opened => line(&[(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)]),
+        Icon::Closed => line(&[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)]),
         Icon::Eye => {
             let lid = |sign: f32| {
                 let pts: Vec<_> = (0..=12)
