@@ -5275,7 +5275,9 @@ fn open_folder(dir: &std::path::Path) {
     }
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+        // Explorer reads `/` in the path as a switch, so it opens Documents for `C:/...`.
+        let native = dir.to_string_lossy().replace('/', "\\");
+        let _ = std::process::Command::new("explorer").arg(native).spawn();
     }
     #[cfg(target_os = "macos")]
     {
