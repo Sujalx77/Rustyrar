@@ -851,6 +851,9 @@ struct RustyRarApp {
     drag_out_active: bool,
     /// True when the request came from a row drag, not from Copy or Ctrl+C.
     drag_out_wants_drag: bool,
+    /// Windows got the mouse button release that ended a drag, so the window still has to hear of it.
+    #[cfg(windows)]
+    missed_release: bool,
     /// Reads an archive in a background thread, so the window keeps drawing.
     open_rx: Option<std::sync::mpsc::Receiver<Result<ArchiveListing, String>>>,
     open_path: Option<PathBuf>,
@@ -979,6 +982,8 @@ impl RustyRarApp {
             quick_close_delay_secs: Self::load_quick_close_delay(),
             drag_out_active: false,
             drag_out_wants_drag: false,
+            #[cfg(windows)]
+            missed_release: false,
             open_rx: None,
             open_path: None,
             open_then_extract: false,
@@ -1721,7 +1726,11 @@ impl RustyRarApp {
         // starting because egui retains interact_pos while the button is down.
         // Drops back into this window from our drag temp folder are ignored.
         let result = match next {
-            DragOutAction::StartDrag => drag_out::do_drag(&files),
+            DragOutAction::StartDrag => {
+                self.missed_release = true;
+                ctx.request_repaint();
+                drag_out::do_drag(&files)
+            }
             DragOutAction::CopyToClipboard => drag_out::copy_files(&files).map(|_| false),
             DragOutAction::Wait => unreachable!(),
         };
@@ -4963,6 +4972,21 @@ impl eframe::App for RustyRarApp {
                 p.base.b() as f32 / 255.0,
                 1.0,
             ]
+        }
+    }
+
+    /// Without the release, the next press would look like a part of the old drag and do nothing.
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.missed_release) {
+            let release = egui::Event::PointerButton {
+                pos: ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            // Before anything that happened since.
+            raw_input.events.insert(0, release);
         }
     }
 
