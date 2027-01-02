@@ -1666,6 +1666,7 @@ impl RustyRarApp {
             s.current_file.clear();
             s.status = "Preparing drag...".to_owned();
             s.drag_out_files = None;
+            s.has_warning = false;
         }
         thread::spawn(move || {
             let tracker = Self::make_tracker("extract", shared.clone());
@@ -1679,16 +1680,23 @@ impl RustyRarApp {
             };
             let res = extract_archive(&opts, 0, &tracker, &cancel);
             let ok = res.is_ok();
-            let err_msg = res.err().map(|e| e.to_string());
+            let (skipped, err_msg) = match res {
+                Ok(sum) => (sum.skipped, None),
+                Err(e) => (Vec::new(), Some(e.to_string())),
+            };
+            let warning = skipped_warning(&skipped);
             let mut s = shared.lock().unwrap();
             s.busy = false;
             s.done = true;
             s.had_error = !ok;
             if ok {
                 s.progress_pct = 100.0;
-                s.status = i18n::tr_ui(lang, "The files are ready.").to_owned();
-                // An entry that Windows cannot store as a file was skipped.
-                s.drag_out_files = Some(disk_paths.into_iter().filter(|p| p.exists()).collect());
+                let files = files_to_drag(disk_paths, folder.is_some() && !skipped.is_empty());
+                s.has_warning = warning.is_some();
+                s.had_error = files.is_empty() && s.has_warning;
+                // If every entry was skipped, there is nothing to drag.
+                s.drag_out_files = (!s.had_error).then_some(files);
+                s.status = warning.unwrap_or_else(|| i18n::tr_ui(lang, "The files are ready.").to_owned());
             } else if let Some(e) = err_msg {
                 s.status = e;
             }
@@ -1705,9 +1713,9 @@ impl RustyRarApp {
         if !self.drag_out_active {
             return;
         }
-        let (busy, files, status) = {
+        let (busy, files, status, has_warning) = {
             let s = self.shared.lock().unwrap();
-            (s.busy, s.drag_out_files.clone(), s.status.clone())
+            (s.busy, s.drag_out_files.clone(), s.status.clone(), s.has_warning)
         };
         let holding = drag_out::primary_button_down();
         let next = next_drag_out_action(busy, self.drag_out_wants_drag, holding);
@@ -1744,6 +1752,10 @@ impl RustyRarApp {
                 self.toast = Some("Files copied to the clipboard.".to_owned())
             }
             Err(err) => self.toast = Some(format!("Could not start the drag: {err}")),
+        }
+        if let Some(toast) = self.toast.as_mut().filter(|_| has_warning) {
+            // Some entries were left out.
+            *toast = format!("{toast} {status}");
         }
     }
 
@@ -5215,6 +5227,14 @@ fn skipped_warning(skipped: &[SkippedEntry]) -> Option<String> {
     Some(format!("{}: {}{more}", visible(name), visible(reason)))
 }
 
+/// The items that a drag gives to the target. Windows cannot store some entries, and those were
+/// skipped. A folder that was made for the drag is left out if that made it empty.
+#[cfg(windows)]
+fn files_to_drag(paths: Vec<PathBuf>, skip_empty_folder: bool) -> Vec<PathBuf> {
+    let is_empty = |path: &PathBuf| std::fs::read_dir(path).is_ok_and(|mut items| items.next().is_none());
+    paths.into_iter().filter(|p| p.exists() && !(skip_empty_folder && is_empty(p))).collect()
+}
+
 /// Files that were extracted before an error or a cancel can remain, so both texts are needed.
 fn add_warning(message: String, warning: Option<String>) -> String {
     match warning {
@@ -5585,6 +5605,20 @@ mod dir_view_tests {
             assert_eq!(rows.len(), 1, "{filter}");
             assert_eq!(rows[0].full_path, "invoice\u{202E}fdp.exe");
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_drag_without_any_stored_entry_gives_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = dir.path().join("made");
+        std::fs::create_dir(&made).unwrap();
+        let missing = dir.path().join("NUL.txt-missing");
+        assert!(files_to_drag(vec![made.clone(), missing], true).is_empty());
+        // An archive without files can still hold folders.
+        assert_eq!(files_to_drag(vec![made.clone()], false), [made.clone()]);
+        std::fs::create_dir(made.join("empty")).unwrap();
+        assert_eq!(files_to_drag(vec![made.clone()], true), [made]);
     }
 
     #[test]

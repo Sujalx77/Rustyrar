@@ -110,7 +110,7 @@ impl FolderTree {
 
     /// Open the folders on the way to this one, and scroll to it.
     pub fn reveal(&mut self, path: &str) {
-        for (end, _) in path.match_indices('/') {
+        for (end, _) in path.match_indices('/').take(MAX_DEPTH) {
             self.open.insert(path[..end].to_owned());
         }
         self.wanted = Some(path.to_owned());
@@ -186,6 +186,7 @@ mod tests {
         let mut tree = FolderTree::new(&entries(&[&"a/".repeat(30_000)]));
         tree.reveal(&vec!["a"; 200].join("/"));
         assert_eq!(tree.rows().len(), MAX_DEPTH);
+        assert_eq!(tree.open.len(), MAX_DEPTH);
     }
 
     #[test]
