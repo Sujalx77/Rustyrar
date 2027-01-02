@@ -71,6 +71,6 @@ with the tag as input.
 On a Mac, you can check the result:
 
 ```sh
-xcrun stapler validate RustyRAR-v0.3.23-macos-universal.dmg
+xcrun stapler validate RustyRAR-v0.3.24-macos-universal.dmg
 spctl -a -vv -t install RustyRAR.app
 ```
