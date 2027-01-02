@@ -28,6 +28,7 @@ use tempfile::{NamedTempFile, TempPath};
 use crate::RustyRarError;
 use crate::download_mark::{DownloadMark, LOST};
 use crate::formats::link_notes::MAX_LINKS;
+use crate::long_path::long_path;
 use crate::model::{
     ArchiveFormat, ConflictChoice, ExtractedEntry, LeftFile, OperationSummary, SkippedEntry,
 };
@@ -654,7 +655,7 @@ impl<'a> Extractor<'a> {
         if meta.mode.is_none() {
             builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
         }
-        let temp = builder.tempfile_in(parent_of(&slot.path))?;
+        let temp = builder.tempfile_in(long_path(parent_of(&slot.path))?)?;
         Ok(Some(OutFile {
             extractor: self,
             slot,
@@ -1019,7 +1020,7 @@ impl<'a> Extractor<'a> {
                             continue;
                         }
                     } else {
-                        temp.persist(&path).map_err(|e| e.error)?;
+                        temp.persist(long_path(&path)?).map_err(|e| e.error)?;
                     }
                     if agreed.ours && !state.placed.contains_key(&slot.key) {
                         // The entry with the other name has lost its file.
@@ -1574,7 +1575,7 @@ fn persist_new(
     path: &Path,
     left: &mut Vec<Reserved>,
 ) -> Result<Option<TempPath>, RustyRarError> {
-    let Err(e) = temp.persist_noclobber(path) else {
+    let Err(e) = temp.persist_noclobber(long_path(path)?) else {
         return Ok(None);
     };
     if exists(path)? {
