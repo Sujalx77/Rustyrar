@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use tempfile::{NamedTempFile, TempPath};
 
 use crate::RustyRarError;
+use crate::long_path::long_path;
 use crate::model::SkippedEntry;
 use crate::progress::CancelToken;
 
@@ -963,7 +964,8 @@ fn move_aside(old: Vec<PathBuf>) -> Result<Vec<(PathBuf, PathBuf)>, RustyRarErro
 fn move_back(moved: Vec<(PathBuf, PathBuf)>) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, hidden) in moved.into_iter().rev() {
-        let result = TempPath::try_from_path(&hidden).map_err(Into::into).and_then(|mut temp| {
+        let temp = long_path(&hidden).and_then(TempPath::try_from_path);
+        let result = temp.map_err(Into::into).and_then(|mut temp| {
             // It must not be removed if the name is taken.
             temp.disable_cleanup(true);
             persist_new(temp, &path)
@@ -1130,7 +1132,7 @@ impl ArchiveSink {
                 file.as_file().sync_all()?;
                 cancel.check()?;
                 if overwrite {
-                    file.persist(target).map_err(|e| e.error)?;
+                    file.persist(long_path(&target)?).map_err(|e| e.error)?;
                 } else {
                     persist_new(file.into_temp_path(), &target)?;
                 }
@@ -1172,7 +1174,7 @@ pub(crate) fn check_free(output_path: &Path, split: bool) -> Result<(), RustyRar
 
 /// Rename a file to a name that must be free, or remove it and give `AlreadyExists`.
 fn persist_new(temp: TempPath, path: &Path) -> Result<(), RustyRarError> {
-    let temp = match temp.persist_noclobber(path) {
+    let temp = match temp.persist_noclobber(long_path(path)?) {
         Ok(()) => return Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
             return Err(already_exists(path));
@@ -1235,6 +1237,7 @@ pub(crate) fn reserve_and_persist(
     temp: TempPath,
     path: &Path,
 ) -> Result<Option<TempPath>, NotPlaced> {
+    let target = long_path(path).map_err(RustyRarError::from)?;
     let file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Some(temp)),
@@ -1249,7 +1252,7 @@ pub(crate) fn reserve_and_persist(
     }
     // Windows does not replace an open file.
     drop(file);
-    temp.persist(path).map_err(|e| NotPlaced {
+    temp.persist(target).map_err(|e| NotPlaced {
         error: e.error.into(),
         reserved: reserved.remove().is_err().then_some(reserved),
     })?;
@@ -1291,7 +1294,7 @@ fn new_temp(dir: &Path) -> io::Result<NamedTempFile> {
     builder.prefix(TEMP_PREFIX).suffix(TEMP_SUFFIX);
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    builder.tempfile_in(dir)
+    builder.tempfile_in(long_path(dir)?)
 }
 
 const TEMP_PREFIX: &str = ".rustyrar-";
@@ -1333,8 +1336,10 @@ fn create_temp_beside(output_path: &Path) -> Result<(PathBuf, NamedTempFile), Ru
         return Ok((target, file));
     };
     // A replacement stays private until it gets the mode of the old archive.
-    let file =
-        tempfile::Builder::new().prefix(TEMP_PREFIX).suffix(TEMP_SUFFIX).tempfile_in(dir)?;
+    let file = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .tempfile_in(long_path(dir)?)?;
     #[cfg(unix)]
     file.as_file().set_permissions(meta.permissions())?;
     #[cfg(not(unix))]
