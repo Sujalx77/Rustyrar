@@ -27,15 +27,11 @@ pub(super) fn new_items<'a>(
 ) -> Result<Inputs, RustyRarError> {
     let mut found = find_items(inputs, path, false)?;
     let archive = fs::canonicalize(path)?;
-    for item in &found.items {
-        // One that is in a folder is left out by the search.
-        if item.disk_path.file_name() == path.file_name()
-            && fs::canonicalize(&item.disk_path).is_ok_and(|p| p == archive)
-        {
-            return Err(RustyRarError::InvalidInput(
-                "an archive cannot be added to itself".to_owned(),
-            ));
-        }
+    // One that is in a folder is left out by the search. Either path can be a link.
+    if inputs.iter().any(|input| fs::canonicalize(input).is_ok_and(|p| p == archive)) {
+        return Err(RustyRarError::InvalidInput(
+            "an archive cannot be added to itself".to_owned(),
+        ));
     }
     for input in inputs {
         let is_real_dir = fs::symlink_metadata(input).is_ok_and(|meta| meta.is_dir());

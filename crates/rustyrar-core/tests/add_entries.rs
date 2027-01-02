@@ -299,10 +299,11 @@ fn an_archive_of_7_zip_keeps_all_entries() {
         .args(["a", "-bso0", "-ms=on", "-snl", "-mtc=on", "-mta=on"])
         .args([&archive, &fx.path("tree")])
         .status();
-    if !made.is_ok_and(|status| status.success()) {
+    let Ok(made) = made else {
         eprintln!("skipped: there is no 7z");
         return;
-    }
+    };
+    assert!(made.success(), "{made}");
     let old = list_archive(&archive, None).unwrap();
     add(&archive, &[fx.write("new.txt", "new")]).unwrap();
     let new = list_archive(&archive, None).unwrap();
@@ -455,6 +456,9 @@ fn what_cannot_be_kept_is_refused() {
             std::slice::from_ref(&archive),
             "cannot be added to itself",
         );
+        let alias = archive.with_file_name(format!("alias.{}", format.extension()));
+        std::os::unix::fs::symlink(&archive, &alias).unwrap();
+        assert_refused(&alias, std::slice::from_ref(&archive), "cannot be added to itself");
         assert_refused(&archive, &[fx.path("missing")], "does not exist");
         let mut bytes = fs::read(&archive).unwrap();
         bytes.extend(b"something else");

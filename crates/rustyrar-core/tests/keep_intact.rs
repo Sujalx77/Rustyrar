@@ -529,6 +529,9 @@ fn ds_store_is_left_out() {
     for name in [".DS_Store", "sub/.DS_Store", "sub/a"] {
         fs::write(src.join(name), "x").unwrap();
     }
+    // Only the files are of the Finder.
+    fs::create_dir_all(src.join("other/.DS_Store")).unwrap();
+    fs::write(src.join("other/.DS_Store/mine"), "x").unwrap();
     fs::create_dir(fx.path("picked")).unwrap();
     let picked = fx.write("picked/.DS_Store", b"x");
     for format in DETAIL_FORMATS {
@@ -545,6 +548,9 @@ fn ds_store_is_left_out() {
         let expected = [
             ".DS_Store",
             "src",
+            "src/other",
+            "src/other/.DS_Store",
+            "src/other/.DS_Store/mine",
             "src/sub",
             "src/sub/.DS_Store.d",
             "src/sub/a",

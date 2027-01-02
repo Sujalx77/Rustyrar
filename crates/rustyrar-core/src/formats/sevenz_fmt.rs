@@ -1176,26 +1176,33 @@ impl Job<'_> {
         methods: &(dyn Fn(bool) -> Vec<EncoderConfiguration> + Sync),
     ) -> Result<Vec<PreparedBlock>, LibError> {
         std::thread::scope(|scope| {
-            let threads: Vec<_> = blocks
-                .iter()
-                .map(|block| {
-                    let thread = std::thread::Builder::new().name(THREAD_NAME.to_owned());
-                    thread.spawn_scoped(scope, || {
-                        let (entries, sources) = self.open(block);
-                        let methods = Arc::new(methods(block.x86_filter));
-                        let done = prepare_block(methods, entries, sources);
-                        if done.is_err() {
-                            self.stopped.store(true, Ordering::Relaxed);
-                        }
-                        done
-                    })
-                    .expect("the system starts a thread")
-                })
-                .collect();
-            threads
+            let mut threads = Vec::new();
+            let mut refused = None;
+            for block in blocks {
+                let thread = std::thread::Builder::new().name(THREAD_NAME.to_owned());
+                let started = thread.spawn_scoped(scope, || {
+                    let (entries, sources) = self.open(block);
+                    let methods = Arc::new(methods(block.x86_filter));
+                    let done = prepare_block(methods, entries, sources);
+                    if done.is_err() {
+                        self.stopped.store(true, Ordering::Relaxed);
+                    }
+                    done
+                });
+                match started {
+                    Ok(thread) => threads.push(thread),
+                    Err(e) => {
+                        // This stops the others.
+                        refused = Some(LibError::Io(self.fail(e.into()), "".into()));
+                        break;
+                    }
+                }
+            }
+            let done = threads
                 .into_iter()
                 .map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-                .collect()
+                .collect();
+            refused.map_or(done, Err)
         })
     }
 

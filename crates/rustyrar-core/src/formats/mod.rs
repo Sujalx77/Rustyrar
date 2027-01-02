@@ -388,11 +388,14 @@ fn find_items(
         }
 
         // Directory: walk recursively including the root folder name.
+        let is_of_finder = |e: &walkdir::DirEntry| {
+            cfg!(unix) && e.depth() > 0 && e.file_type().is_file() && e.file_name() == ".DS_Store"
+        };
         let walk = WalkDir::new(raw_input)
             .follow_links(false)
             .into_iter()
             // The files the Finder leaves in folders, unless one is an input itself.
-            .filter_entry(|e| !cfg!(unix) || e.depth() == 0 || e.file_name() != ".DS_Store");
+            .filter_entry(|e| !is_of_finder(e));
         for entry_res in walk {
             let entry = entry_res.map_err(|e| RustyRarError::Io(e.into()))?;
             // The name is compared first because resolving the path of every file is slow.
